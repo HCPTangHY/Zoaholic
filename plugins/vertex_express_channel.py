@@ -40,7 +40,7 @@ async def get_vertex_express_payload(request, engine, provider, api_key=None):
     构建 Vertex Express API 的请求 payload（复用 gemini_channel 最新 Schema/签名/65k/Safety 逻辑，统一走 locations/global）
     """
     from core.channels.gemini_channel import get_gemini_payload
-    from core.channels.vertex_channel import extract_vertex_express_project_id
+    from core.channels.vertex_channel import _extract_vertex_proxy_from_config, extract_vertex_express_project_id
     from core.utils import get_model_dict
 
     raw_base_url = provider.get("base_url", "https://aiplatform.googleapis.com").rstrip("/")
@@ -48,7 +48,12 @@ async def get_vertex_express_payload(request, engine, provider, api_key=None):
     api_ver = ver_match.group(1) if ver_match else "v1beta1"
     api_root = re.sub(r"/v1(?:beta\d*)?$", "", raw_base_url)
 
-    project_id, actual_key = await extract_vertex_express_project_id(api_key or "", api_root)
+    provider_proxy = _extract_vertex_proxy_from_config(provider)
+    project_id, actual_key = await extract_vertex_express_project_id(
+        api_key or "",
+        api_root,
+        proxy_url=provider_proxy,
+    )
     if not project_id:
         project_id = str(provider.get("project_id") or (provider.get("preferences") or {}).get("project_id") or "").strip()
 

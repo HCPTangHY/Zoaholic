@@ -1383,10 +1383,15 @@ async def get_vertex_gemini_passthrough_meta(request, engine, provider, api_key=
         raise ValueError("AI Studio API Key (AIza...) is not supported in vertex-gemini channel")
     headers = {"Content-Type": "application/json"}
     is_express = _is_vertex_express_key(api_key)
+    provider_proxy = _extract_vertex_proxy_from_config(provider)
     if api_key and not is_express and not (provider.get("client_email") and provider.get("private_key")):
         headers["Authorization"] = f"Bearer {api_key}"
     elif provider.get("client_email") and provider.get("private_key"):
-        access_token = await get_access_token(provider["client_email"], provider["private_key"])
+        access_token = await get_access_token(
+            provider["client_email"],
+            provider["private_key"],
+            proxy_url=provider_proxy,
+        )
         headers["Authorization"] = f"Bearer {access_token}"
     project_id = _get_vertex_project_id(provider)
     gemini_stream = "streamGenerateContent" if request.stream else "generateContent"
@@ -1398,7 +1403,11 @@ async def get_vertex_gemini_passthrough_meta(request, engine, provider, api_key=
         url = vertex_base_url[:-1].rstrip("/")
     elif is_express:
         headers.pop("Authorization", None)
-        exp_pid, actual_key = await extract_vertex_express_project_id(api_key, vertex_base_url)
+        exp_pid, actual_key = await extract_vertex_express_project_id(
+            api_key,
+            vertex_base_url,
+            proxy_url=provider_proxy,
+        )
         effective_pid = project_id or exp_pid
         sse_suffix = "&alt=sse" if request.stream else ""
         if effective_pid:

@@ -29,8 +29,9 @@ def resolve_oauth_provider_context(
        代理依次回退全局 ``preferences.proxy`` 与环境变量。
     2. 单渠道 provider 配置字典（如 ``fetch_quota`` 直接传入的 ``channel_config``）：
        直接读取该渠道配置，代理回退 ``fallback_getter()`` 的全局 ``preferences.proxy`` 与环境变量。
-    3. 未限定渠道的完整运行时配置或 ``None``（兼容直接调用单测）：
-       在 ``providers`` 列表中按 ``engines`` 匹配首个同引擎渠道，再回退全局 ``preferences.proxy`` 与环境变量。
+    3. 未限定渠道的完整运行时配置或 ``None``：
+       若 ``providers`` 为含具名渠道（带 ``provider``/``name``）的真实全局配置，绝不猜测或借用任何具体渠道，
+       仅回退全局 ``preferences.proxy`` 与环境变量；仅当传入无名测试夹具时匹配首个同引擎匿名项以兼容单测。
     """
     engine_set = {str(e).strip() for e in (engines or ()) if str(e).strip()}
     provider_dict: dict = {}
@@ -76,12 +77,17 @@ def resolve_oauth_provider_context(
                     if isinstance(api_cfg, dict) and isinstance(api_cfg.get("providers"), list)
                     else []
                 )
-            for item in providers:
-                if not isinstance(item, dict):
-                    continue
-                if not engine_set or str(item.get("engine") or "").strip() in engine_set:
-                    provider_dict = item
-                    break
+            has_named_channels = any(
+                isinstance(item, dict) and (item.get("provider") or item.get("name"))
+                for item in providers
+            )
+            if not has_named_channels:
+                for item in providers:
+                    if not isinstance(item, dict):
+                        continue
+                    if not engine_set or str(item.get("engine") or "").strip() in engine_set:
+                        provider_dict = item
+                        break
 
     prov_prefs = provider_dict.get("preferences") if isinstance(provider_dict.get("preferences"), dict) else {}
     raw_proxy = prov_prefs.get("proxy") if prov_prefs.get("proxy") is not None else provider_dict.get("proxy")
