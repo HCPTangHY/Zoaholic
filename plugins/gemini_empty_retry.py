@@ -131,12 +131,100 @@ def check_plugin_enabled(enabled_plugins: Optional[List[str]]) -> Tuple[bool, in
                 return True, DEFAULT_MAX_RETRIES
             if entry.startswith("gemini_empty_retry:"):
                 options = entry[len("gemini_empty_retry:"):]
+                if re.search(r"enabled\s*=\s*(?:false|0|no)\b", options, re.IGNORECASE):
+                    return False, DEFAULT_MAX_RETRIES
                 return True, parse_retry_options(options)
         elif isinstance(plugin_entry, dict):
             name = plugin_entry.get("name") or plugin_entry.get("plugin")
             if name == "gemini_empty_retry":
                 return True, parse_retry_options(plugin_entry.get("params") or plugin_entry.get("options"))
     return False, DEFAULT_MAX_RETRIES
+
+
+class _StreamSignalAccumulator:
+    """跨分片行缓冲提取流式信号，避免单条大体积 SSE 行被网络分包切碎时漏检 functionCall 或正文。"""
+
+    def __init__(self) -> None:
+        self._line_buf: str = ""
+        self.total_content: str = ""
+        self.total_reasoning: str = ""
+        self.func_call_name: Optional[str] = None
+        self.has_image: bool = False
+        self.finish_reason: Optional[str] = None
+        self.has_error: bool = False
+        self.last_error_payload: Any = None
+
+    def _merge(self, c: str, r: str, fn: Optional[str], img: bool, fr: Optional[str], err: bool, raw_obj: Any = None) -> None:
+        if err:
+            self.has_error = True
+            if raw_obj is not None:
+                self.last_error_payload = raw_obj
+            return
+        if c:
+            self.total_content += c
+        if r:
+            self.total_reasoning += r
+        if fn and not self.func_call_name:
+            self.func_call_name = fn
+        if img:
+            self.has_image = True
+        if fr:
+            self.finish_reason = fr
+
+    def _consume_line(self, line: str) -> None:
+        line_s = line.strip()
+        if not line_s or line_s.startswith(":") or line_s.startswith("event:") or line_s.startswith("id:") or line_s.startswith("retry:"):
+            return
+        if line_s.startswith("data:"):
+            data_str = line_s[5:].strip()
+            if not data_str or data_str == "[DONE]":
+                return
+            try:
+                obj = json.loads(data_str)
+            except ValueError:
+                return
+            if isinstance(obj, dict):
+                self._merge(*_extract_from_json_obj(obj), raw_obj=obj)
+            return
+        if line_s.startswith("{") or line_s.startswith("["):
+            try:
+                obj = json.loads(line_s)
+            except ValueError:
+                return
+            if isinstance(obj, dict):
+                self._merge(*_extract_from_json_obj(obj), raw_obj=obj)
+            elif isinstance(obj, list):
+                for item in obj:
+                    if isinstance(item, dict):
+                        self._merge(*_extract_from_json_obj(item), raw_obj=item)
+
+    def feed(self, chunk: Any) -> None:
+        if isinstance(chunk, dict):
+            if "error" in chunk:
+                self.has_error = True
+                self.last_error_payload = chunk
+                return
+            self._merge(*_extract_from_json_obj(chunk), raw_obj=chunk)
+            return
+        if isinstance(chunk, (bytes, bytearray)):
+            chunk = chunk.decode("utf-8", errors="replace")
+        if not isinstance(chunk, str) or not chunk:
+            return
+        text = self._line_buf + chunk
+        self._line_buf = ""
+        lines = text.split("\n")
+        if not text.endswith("\n"):
+            self._line_buf = lines.pop()
+        for line in lines:
+            self._consume_line(line)
+            if self.has_error:
+                break
+
+    def finish(self) -> None:
+        if self._line_buf:
+            rem = self._line_buf
+            self._line_buf = ""
+            self._consume_line(rem)
 
 
 def _extract_chunk_signals(chunk: Any) -> Tuple[str, str, Optional[str], bool, Optional[str], bool]:
@@ -590,12 +678,7 @@ async def _run_stream_with_retry(
 
             buffered_chunks: List[Any] = []
             flushed_to_downstream = False
-            total_content = ""
-            total_reasoning = ""
-            func_call_name: Optional[str] = None
-            has_image = False
-            finish_reason: Optional[str] = None
-            has_error = False
+            acc = _StreamSignalAccumulator()
 
             import time as _time_mod
             import httpx as _httpx_mod
@@ -626,6 +709,7 @@ async def _run_stream_with_retry(
                         else:
                             chunk = await src_iter.__anext__()
                     except StopAsyncIteration:
+                        acc.finish()
                         break
                     except asyncio.TimeoutError:
                         header_timed_out = True
@@ -635,14 +719,14 @@ async def _run_stream_with_retry(
                         yield chunk
                         continue
 
-                    if isinstance(chunk, str) and chunk.lstrip().startswith(":"):
+                    if isinstance(chunk, str) and chunk.lstrip().startswith(":") and not acc._line_buf:
                         continue
 
-                    c, r, fn, img, fr, err = _extract_chunk_signals(chunk)
-                    if err:
-                        has_error = True
+                    acc.feed(chunk)
+                    if acc.has_error:
                         if isinstance(current_info, dict):
-                            se = _extract_se(chunk) if isinstance(chunk, dict) else None
+                            err_src = acc.last_error_payload if acc.last_error_payload is not None else chunk
+                            se = _extract_se(err_src) if isinstance(err_src, (dict, str, bytes, bytearray)) else None
                             if se:
                                 current_info["_gemini_empty_retry_last_error"] = se
                         buffered_chunks.append(chunk)
@@ -656,19 +740,9 @@ async def _run_stream_with_retry(
                         current_info["_last_stream_activity_at"] = _time_mod.monotonic()
 
                     buffered_chunks.append(chunk)
-                    if c:
-                        total_content += c
-                    if r:
-                        total_reasoning += r
-                    if fn and not func_call_name:
-                        func_call_name = fn
-                    if img:
-                        has_image = True
-                    if fr:
-                        finish_reason = fr
 
                     if not is_image_model and (
-                        (total_content and total_content.strip()) or func_call_name or has_image
+                        (acc.total_content and acc.total_content.strip()) or acc.func_call_name or acc.has_image
                     ):
                         flushed_to_downstream = True
                         for b_chunk in buffered_chunks:
@@ -690,12 +764,20 @@ async def _run_stream_with_retry(
                     continue
                 raise _httpx_mod.ReadTimeout(f"Stream header/first-byte timeout after {attempt_header_timeout}s")
 
+            if not is_image_model and (
+                (acc.total_content and acc.total_content.strip()) or acc.func_call_name or acc.has_image
+            ):
+                for b_chunk in buffered_chunks:
+                    yield b_chunk
+                return
+
             last_buffered = buffered_chunks
 
-            if has_error:
+            if acc.has_error:
                 stream_committed = bool(isinstance(current_info, dict) and current_info.get("_stream_committed"))
+                error_only_chunks = [buffered_chunks[-1]] if buffered_chunks else []
                 if attempt == 0 and not stream_committed:
-                    for b_chunk in buffered_chunks:
+                    for b_chunk in error_only_chunks:
                         yield b_chunk
                     return
                 if attempt < max_retries:
@@ -704,15 +786,16 @@ async def _run_stream_with_retry(
                         f"for model={model}, rotating key and retrying in-place..."
                     )
                     continue
-                for b_chunk in buffered_chunks:
+                # 尚未向客户端刷出任何正文时，仅下发错误块本身，避免把未提交的半截思考/残片拼在错误帧前面
+                for b_chunk in error_only_chunks:
                     yield b_chunk
                 return
 
-            if is_content_empty(total_content, total_reasoning, func_call_name, has_image, is_image_model, finish_reason):
+            if is_content_empty(acc.total_content, acc.total_reasoning, acc.func_call_name, acc.has_image, is_image_model, acc.finish_reason):
                 if attempt < max_retries:
                     reason = (
-                        f"truncated (finish_reason={finish_reason})"
-                        if (is_image_model and finish_reason in {"max_tokens", "length", "MAX_TOKENS"})
+                        f"truncated (finish_reason={acc.finish_reason})"
+                        if (is_image_model and acc.finish_reason in {"max_tokens", "length", "MAX_TOKENS"})
                         else ("no image generated" if is_image_model else "empty content (thought-only or blank)")
                     )
                     logger.warning(

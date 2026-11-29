@@ -478,3 +478,118 @@ async def test_byok_error_records_failure_without_touching_pool(state, monkeypat
     assert state.records[0]["status_code"] == 502
     assert not state.pool.auto_disabled_info
     assert state.pool._sticky_sessions["test-client"][0] == 0
+
+
+@pytest.mark.asyncio
+async def test_passthrough_sse_split_function_call_not_misjudged_as_empty_by_gemini_retry(state, monkeypatch):
+    """Regression for #231872: 2.6KB functionCall SSE line split mid-JSON across TCP chunks must flush on attempt 0."""
+    from plugins import gemini_empty_retry as ger
+
+    long_sig = "EusLCugL" + ("A" * 1600)
+    full_event = (
+        'data: '
+        + json.dumps({
+            "candidates": [{
+                "content": {
+                    "parts": [{
+                        "functionCall": {"name": "read_file", "args": {"path": "foo.py"}, "id": "call_1"},
+                        "thoughtSignature": long_sig,
+                    }],
+                    "role": "model",
+                }
+            }]
+        })
+        + "\r\n\r\n"
+    )
+    stop_event = (
+        'data: '
+        + json.dumps({
+            "candidates": [{"content": {"parts": [{"text": ""}], "role": "model"}, "finishReason": "STOP"}]
+        })
+        + "\r\n\r\n"
+    )
+    attempts = 0
+
+    class SplitSseBody(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            # Cut right at byte 975 in the middle of thoughtSignature (no closing quote, no newline)
+            raw = (full_event + stop_event).encode("utf-8")
+            yield raw[:975]
+            await asyncio.sleep(0)
+            yield raw[975:]
+
+    async def upstream(request):
+        nonlocal attempts
+        attempts += 1
+        return httpx.Response(200, stream=SplitSseBody(), headers={"content-type": "text/event-stream"})
+
+    state.info.update(
+        dialect_id="gemini",
+        _gemini_empty_retry_enabled=True,
+        _gemini_empty_retry_max=3,
+        _gemini_empty_retry_is_image_model=False,
+        _gemini_empty_retry_ctx={"engine": "gemini", "provider": state.provider, "request": {"model": "gemini-test"}},
+    )
+    token = request_info.set(state.info)
+    try:
+        async with httpx.AsyncClient(transport=httpx.MockTransport(upstream)) as client:
+            async def raw_pt(c, u, h, p, m, t):
+                async for item in _fetch_passthrough_stream(c, u, h, p, t, engine="gemini", model=m, provider=state.provider):
+                    yield item
+
+            retried_stream = ger._run_stream_with_retry(
+                raw_pt,
+                client,
+                "https://generativelanguage.googleapis.com/v1beta/models/gemini-test:streamGenerateContent?alt=sse",
+                {},
+                {"contents": []},
+                "gemini-test",
+                30,
+                is_passthrough=True,
+            )
+            chunks = [c async for c in retried_stream]
+
+        assert attempts == 1, "Valid split functionCall must not trigger false empty-content retries"
+        parsed = events("".join(chunks).encode("utf-8"))
+        assert len(parsed) == 2
+        assert parsed[0]["candidates"][0]["content"]["parts"][0]["functionCall"]["name"] == "read_file"
+
+        # Direct unit check: even if a custom adapter yields split chunks without _fetch_passthrough_stream framing,
+        # _StreamSignalAccumulator still detects functionCall across chunk boundaries.
+        acc = ger._StreamSignalAccumulator()
+        acc.feed(full_event[:975])
+        assert acc.func_call_name is None
+        acc.feed(full_event[975:])
+        assert acc.func_call_name == "read_file"
+    finally:
+        request_info.reset(token)
+
+
+@pytest.mark.asyncio
+async def test_truncated_non_newline_chunk_followed_by_stream_error_never_glues_same_line(state):
+    """Regression for #231872 L21: if a committed stream already emitted a non-newline fragment, error frame starts on a new line."""
+    state.info["dialect_id"] = "gemini"
+
+    async def broken_mid_line_source():
+        yield ": keepalive\n\n"
+        yield 'data: {"candidates": [{"thoughtSignature": "truncated_no_newline'
+        raise UpstreamStreamError({
+            "message": "This model is currently experiencing high demand.",
+            "type": "service_unavailable_error",
+            "code": 503,
+            "status_code": 503,
+            "rule_text": "503 high demand",
+        })
+
+    response = LoggingStreamingResponse(
+        broken_mid_line_source(),
+        media_type="text/event-stream",
+        current_info=state.info,
+        dialect_id="gemini",
+    )
+    _, wire = await send_response(response, asyncio.Event())
+    lines = [ln for ln in wire.decode("utf-8").splitlines() if ln.startswith("data:")]
+    assert len(lines) == 2
+    err_obj = json.loads(lines[-1][5:].strip())
+    assert err_obj["error"]["code"] == 503
+    assert "high demand" in err_obj["error"]["message"]

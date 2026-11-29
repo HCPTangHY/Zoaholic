@@ -152,13 +152,22 @@ class LoggingStreamingResponse(Response):
     async def _iterate_with_errors(self):
         """先处理实际 Key，再交付原生错误帧或按方言生成的异常帧。"""
         inspector = StreamInspector()
+        ended_with_newline = True
         try:
             async for chunk in self.body_iterator:
+                had_error = bool(inspector.error)
                 inspector.feed(chunk)
                 if inspector.has_output:
                     self.current_info["_stream_has_output"] = True
                 if inspector.error:
                     await record_stream_failure(self.current_info, inspector.error)
+                    if not had_error and self.media_type == "text/event-stream" and not ended_with_newline and chunk:
+                        chunk = ("\n\n" + chunk) if isinstance(chunk, str) else (b"\n\n" + bytes(chunk))
+                if chunk:
+                    if isinstance(chunk, (bytes, bytearray)):
+                        ended_with_newline = bytes(chunk).endswith(b"\n")
+                    elif isinstance(chunk, str):
+                        ended_with_newline = chunk.endswith("\n")
                 yield chunk
             inspector.finish()
             if inspector.error:
@@ -175,7 +184,10 @@ class LoggingStreamingResponse(Response):
             error = self.current_info.get("_stream_error") or stream_error_from_exception(exc)
             await record_stream_failure(self.current_info, error)
             logger.error("Error in streaming response: %s: %s", type(exc).__name__, error["message"])
-            yield await self._render_stream_error(error)
+            rendered = await self._render_stream_error(error)
+            if self.media_type == "text/event-stream" and not ended_with_newline and rendered:
+                rendered = ("\n\n" + rendered) if isinstance(rendered, str) else (b"\n\n" + rendered)
+            yield rendered
         finally:
             await close_async_iterator(self.body_iterator)
 

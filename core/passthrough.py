@@ -190,6 +190,21 @@ def _filter_passthrough_headers(original_headers: Optional[Dict[str, str]],
     return result
 
 
+_MAX_SSE_EVENT_BUFFER_CHARS = 16 * 1024 * 1024
+
+
+def _find_last_sse_event_boundary(buf: str) -> int:
+    """返回缓冲区中最后一个完整 SSE 事件分隔符（\\n\\n 或 \\r\\n\\r\\n）之后的切分下标；未闭合返回 0。"""
+    idx_lf = buf.rfind("\n\n")
+    end_lf = (idx_lf + 2) if idx_lf != -1 else 0
+    idx_crlf = buf.rfind("\r\n\r\n")
+    end_crlf = (idx_crlf + 4) if idx_crlf != -1 else 0
+    # 兼容混合换行 \r\n\n
+    idx_mixed = buf.rfind("\r\n\n")
+    end_mixed = (idx_mixed + 3) if idx_mixed != -1 else 0
+    return max(end_lf, end_crlf, end_mixed)
+
+
 async def _fetch_passthrough_stream(
     client,
     url,
@@ -240,18 +255,69 @@ async def _fetch_passthrough_stream(
             yield error_message            
             return
         
-        # aiter_text 由 httpx 内部处理 UTF-8 解码（含多字节字符边界），
-        # SSE 服务端通常在每个事件后 flush，因此每个 chunk 大概率是完整的 SSE 事件。
+        content_type = (response.headers.get("content-type") or "").lower()
+        is_sse_stream = ("text/event-stream" in content_type) or ("alt=sse" in (url or "").lower())
+
+        if not is_sse_stream:
+            async for text in response.aiter_text():
+                if text:
+                    text = await _apply_response_path_interceptors(
+                        text, engine or "passthrough", model or "", is_stream=True,
+                        enabled_plugins=enabled_plugins,
+                        provider=provider,
+                        api_key_info=api_key_info,
+                        key_enabled_plugins=key_enabled_plugins,
+                    )
+                    yield text
+            return
+
+        # SSE 流按完整事件边界（\n\n / \r\n\r\n）对齐后再下发，防止单条大体积 data: JSON
+        # 被 TCP 分包切成半截碎片，导致下游重试插件误判空回或 keepalive / 错误帧插入半行中间。
+        pending = ""
         async for text in response.aiter_text():
-            if text:
-                text = await _apply_response_path_interceptors(
-                    text, engine or "passthrough", model or "", is_stream=True,
+            if not text:
+                continue
+            pending = (pending + text) if pending else text
+            cut = _find_last_sse_event_boundary(pending)
+            if cut > 0:
+                ready, pending = pending[:cut], pending[cut:]
+                ready = await _apply_response_path_interceptors(
+                    ready, engine or "passthrough", model or "", is_stream=True,
                     enabled_plugins=enabled_plugins,
                     provider=provider,
                     api_key_info=api_key_info,
                     key_enabled_plugins=key_enabled_plugins,
                 )
-                yield text
+                yield ready
+            elif len(pending) > _MAX_SSE_EVENT_BUFFER_CHARS:
+                # 超出单事件安全上限时按最后换行或整块放行，避免异常无换行流无限积压内存
+                nl = pending.rfind("\n")
+                if nl != -1:
+                    ready, pending = pending[: nl + 1], pending[nl + 1 :]
+                else:
+                    ready, pending = pending, ""
+                ready = await _apply_response_path_interceptors(
+                    ready, engine or "passthrough", model or "", is_stream=True,
+                    enabled_plugins=enabled_plugins,
+                    provider=provider,
+                    api_key_info=api_key_info,
+                    key_enabled_plugins=key_enabled_plugins,
+                )
+                yield ready
+
+        if pending:
+            if not pending.endswith("\n"):
+                pending += "\n\n"
+            elif not pending.endswith(("\n\n", "\r\n\r\n")):
+                pending += "\n"
+            pending = await _apply_response_path_interceptors(
+                pending, engine or "passthrough", model or "", is_stream=True,
+                enabled_plugins=enabled_plugins,
+                provider=provider,
+                api_key_info=api_key_info,
+                key_enabled_plugins=key_enabled_plugins,
+            )
+            yield pending
 
 
 async def _fetch_passthrough_response(
