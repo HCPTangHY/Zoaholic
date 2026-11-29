@@ -69,18 +69,22 @@ def websocket_enabled(provider: Optional[dict]) -> bool:
 
 
 def resolve_transport_proxy(provider: Optional[dict]) -> Optional[str]:
-    """与 process_request 相同的代理优先级：provider.preferences.proxy → 全局 preferences.proxy。"""
+    """与 process_request 相同的代理优先级：provider.preferences.proxy → 全局 preferences.proxy，并展开 {key}。"""
+    from core.http import expand_proxy_url
+
+    raw_proxy = None
     try:
-        proxy = (provider or {}).get("preferences", {}).get("proxy")
-        if proxy:
-            return proxy
+        raw_proxy = (provider or {}).get("preferences", {}).get("proxy")
     except Exception:
-        pass
-    try:
-        from main import app
-        return (app.state.config.get("preferences") or {}).get("proxy")
-    except Exception:
-        return None
+        raw_proxy = None
+    if not raw_proxy:
+        try:
+            from main import app
+            raw_proxy = (app.state.config.get("preferences") or {}).get("proxy")
+        except Exception:
+            raw_proxy = None
+    expanded, _ = expand_proxy_url(raw_proxy)
+    return expanded
 
 
 def http_url_to_ws(url: str) -> str:
@@ -107,6 +111,10 @@ def error_frame_to_chunk(source: str, status: int, error: dict) -> dict:
 
 async def _open_tunnel_socket(proxy_url: str, host: str, port: int) -> socket.socket:
     """通过 HTTP CONNECT 或 SOCKS4/4a/5/5h 代理建立隧道，返回已连接的非阻塞裸 socket（TLS 由 websockets 完成）。"""
+    from core.http import expand_proxy_url
+
+    expanded_proxy, _ = expand_proxy_url(proxy_url)
+    proxy_url = expanded_proxy or proxy_url
     p = urlparse(proxy_url)
     raw_scheme = p.scheme.lower()
     base_scheme = raw_scheme.rstrip("ha")

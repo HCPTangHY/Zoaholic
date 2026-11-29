@@ -92,13 +92,23 @@ def resolve_oauth_provider_context(
     prov_prefs = provider_dict.get("preferences") if isinstance(provider_dict.get("preferences"), dict) else {}
     raw_proxy = prov_prefs.get("proxy") if prov_prefs.get("proxy") is not None else provider_dict.get("proxy")
     if isinstance(raw_proxy, str) and raw_proxy.strip():
-        return provider_dict, raw_proxy.strip()
+        from core.http import expand_proxy_url
+        expanded, _ = expand_proxy_url(raw_proxy.strip())
+        return provider_dict, expanded
 
     global_proxy = global_prefs.get("proxy") if isinstance(global_prefs, dict) else None
     if isinstance(global_proxy, str) and global_proxy.strip():
-        return provider_dict, global_proxy.strip()
+        from core.http import expand_proxy_url
+        expanded, _ = expand_proxy_url(global_proxy.strip())
+        return provider_dict, expanded
 
-    return provider_dict, (read_env_proxy() if include_env_proxy else None)
+    if include_env_proxy:
+        env_proxy = read_env_proxy()
+        if env_proxy:
+            from core.http import expand_proxy_url
+            expanded, _ = expand_proxy_url(env_proxy)
+            return provider_dict, expanded
+    return provider_dict, None
 
 
 class OAuthProvider(ABC):

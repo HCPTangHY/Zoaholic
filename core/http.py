@@ -8,6 +8,7 @@
 实例创建之前完成 patch。
 """
 
+import hashlib
 import httpx
 from collections import deque
 from contextlib import contextmanager
@@ -15,7 +16,7 @@ from contextvars import ContextVar
 from datetime import datetime, timezone
 from threading import RLock
 from time import monotonic
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 # ==================== 配置 ====================
 
@@ -30,6 +31,67 @@ _outbound_log_next_id = 1
 
 # 上下文代理：在此 ContextVar 有值时，裸创建的 httpx.AsyncClient() 自动注入代理
 _current_proxy: ContextVar[Optional[str]] = ContextVar("_current_proxy", default=None)
+# 上下文代理粘性身份：供后台 OAuth 刷新 / 查额度等无 request_info 场景绑定稳定的账号 key_id
+_current_proxy_key: ContextVar[Optional[str]] = ContextVar("_current_proxy_key", default=None)
+
+_PROXY_KEY_PLACEHOLDER = "{key}"
+
+
+def _resolve_active_proxy_key(explicit_key: Optional[str] = None) -> Optional[str]:
+    """读取当前上下文中的稳定上游凭据标识（原始 API Key 或 OAuth key_id），忽略 BYOK '*' 占位符。"""
+    candidate = explicit_key if explicit_key is not None else _current_proxy_key.get(None)
+    if candidate is None:
+        try:
+            from core.middleware import request_info
+            info = request_info.get(None)
+            if isinstance(info, dict):
+                candidate = info.get("_used_api_key") or info.get("_oauth_key_id")
+        except Exception:
+            candidate = None
+    if not isinstance(candidate, str):
+        return None
+    cleaned = candidate.strip()
+    if not cleaned or cleaned == "*":
+        return None
+    return cleaned
+
+
+def format_proxy_key_tag(raw_key: Optional[str]) -> str:
+    """将稳定凭据标识映射为固定长度脱敏标签 k_<sha256[:12]>，无标识时回退 k_default。"""
+    if not raw_key or not isinstance(raw_key, str):
+        return "k_default"
+    cleaned = raw_key.strip()
+    if not cleaned or cleaned == "*":
+        return "k_default"
+    digest = hashlib.sha256(cleaned.encode("utf-8")).hexdigest()[:12]
+    return f"k_{digest}"
+
+
+def expand_proxy_url(proxy_url: Optional[str], key_hint: Optional[str] = None) -> Tuple[Optional[str], bool]:
+    """展开代理地址中的 {key} 占位符，返回 (展开后地址, 是否属于按 Key 隔离模板)。"""
+    if not proxy_url or not isinstance(proxy_url, str):
+        return None, False
+    stripped = proxy_url.strip()
+    if not stripped:
+        return None, False
+    if _PROXY_KEY_PLACEHOLDER not in stripped:
+        return stripped, False
+    active_key = _resolve_active_proxy_key(key_hint)
+    key_tag = format_proxy_key_tag(active_key)
+    return stripped.replace(_PROXY_KEY_PLACEHOLDER, key_tag), True
+
+
+@contextmanager
+def proxy_key_context(key_id: Optional[str] = None):
+    """在后台 OAuth 刷新、导入校验或查额度期间绑定稳定的账号标识供 {key} 代理模板展开。"""
+    if isinstance(key_id, str) and key_id.strip() and key_id.strip() != "*":
+        token = _current_proxy_key.set(key_id.strip())
+        try:
+            yield
+        finally:
+            _current_proxy_key.reset(token)
+    else:
+        yield
 
 # ==================== event_hooks ====================
 
@@ -149,11 +211,24 @@ def _patched_async_client_init(self, *args, **kwargs):
         "response": merged_response,
     }
 
-    # 自动注入上下文代理：当调用方未显式指定代理参数时，从 ContextVar 继承
-    _proxy_url = _current_proxy.get(None)
-    if _proxy_url and "proxy" not in kwargs and "transport" not in kwargs:
-        from core.utils import get_proxy
-        kwargs.update(get_proxy(_proxy_url, {}))
+    # 展开显式传入或上下文继承的代理地址（支持 {key} 粘性占位符与 socks5h:// 远端解析）
+    if "transport" not in kwargs:
+        explicit_proxy = kwargs.get("proxy")
+        if isinstance(explicit_proxy, str) and explicit_proxy.strip():
+            expanded_proxy, _ = expand_proxy_url(explicit_proxy)
+            if expanded_proxy and expanded_proxy.lower().startswith(("socks4://", "socks4a://", "socks5://", "socks5h://")):
+                from core.utils import get_proxy
+                kwargs.pop("proxy", None)
+                kwargs.update(get_proxy(expanded_proxy, {}))
+            else:
+                kwargs["proxy"] = expanded_proxy
+        elif "proxy" not in kwargs:
+            _proxy_url = _current_proxy.get(None)
+            if _proxy_url:
+                expanded_proxy, _ = expand_proxy_url(_proxy_url)
+                if expanded_proxy:
+                    from core.utils import get_proxy
+                    kwargs.update(get_proxy(expanded_proxy, {}))
 
     _original_async_init(self, *args, **kwargs)
 

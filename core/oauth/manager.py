@@ -364,8 +364,10 @@ class OAuthManager:
                 f"Disk not writable, skipping refresh for {channel_id}:{key_id} "
                 f"to protect current refresh_token"
             )
+        from core.http import proxy_key_context
         scoped_config = self._build_scoped_config(channel_id)
-        updated = await self._call_provider_method(provider.refresh_token, cred, config=scoped_config)
+        with proxy_key_context(key_id):
+            updated = await self._call_provider_method(provider.refresh_token, cred, config=scoped_config)
         updated["last_refresh"] = datetime.utcnow().isoformat() + "Z"
         updated["status"] = "active"
         updated["error_count"] = 0
@@ -401,13 +403,22 @@ class OAuthManager:
         type_name: str,
         credential: dict,
         channel_id: str | None = None,
+        key_id: str | None = None,
     ) -> dict:
-        """调用指定 provider 刷新凭据，并按 channel_id 注入目标渠道作用域配置。"""
+        """调用指定 provider 刷新凭据，并按 channel_id 注入目标渠道作用域配置与账号代理身份。"""
+        from core.http import proxy_key_context
+
         provider = self._providers.get(type_name)
         if not provider:
             raise ValueError(f"Unknown OAuth type: {type_name}")
         scoped_config = self._build_scoped_config(channel_id) if channel_id else self.get_config()
-        return await self._call_provider_method(provider.refresh_token, credential, config=scoped_config)
+        effective_key_id = (
+            key_id
+            or (credential.get("email") if isinstance(credential, dict) else None)
+            or (credential.get("client_email") if isinstance(credential, dict) else None)
+        )
+        with proxy_key_context(effective_key_id):
+            return await self._call_provider_method(provider.refresh_token, credential, config=scoped_config)
 
     async def exchange_code(
         self,
@@ -512,9 +523,12 @@ class OAuthManager:
                 return None
 
         # 找当前渠道的 provider config（含 base_url、proxy 等）；若渠道尚未写入配置则传空渠道作用域字典，避免串到其他渠道
+        from core.http import proxy_key_context
+
         channel_config = self._find_channel_config(channel_id)
         effective_config = channel_config if channel_config is not None else self._build_scoped_config(channel_id)
-        quota = await self._call_provider_method(provider.fetch_quota, cred, config=effective_config)
+        with proxy_key_context(key_id):
+            quota = await self._call_provider_method(provider.fetch_quota, cred, config=effective_config)
         if isinstance(quota, dict):
             self.update_quota(channel_id, key_id, quota)
             return quota

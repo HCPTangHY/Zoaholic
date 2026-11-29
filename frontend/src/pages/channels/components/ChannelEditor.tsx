@@ -1259,7 +1259,7 @@ export function ChannelEditor({ state }: ChannelEditorProps) {
                     <div className="flex gap-3 items-end">
                       <div className="flex-1 min-w-0">
                         <label className="text-sm font-medium text-foreground mb-1.5 block">代理 (Proxy)</label>
-                        <input type="url" value={formData.preferences.proxy || ''} onChange={e => updatePreference('proxy', e.target.value)} placeholder="http://127.0.0.1:7890" className="w-full bg-background border border-border px-3 py-2 rounded-lg text-sm text-foreground" />
+                        <input type="text" value={formData.preferences.proxy || ''} onChange={e => updatePreference('proxy', e.target.value)} placeholder="http://127.0.0.1:7890 或 http://{key}:x@127.0.0.1:10821" className="w-full bg-background border border-border px-3 py-2 rounded-lg text-sm text-foreground" />
                       </div>
                       {/* 流式模式三段式 switch — 紧凑版 */}
                       <div className="shrink-0">
