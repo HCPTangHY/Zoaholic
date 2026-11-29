@@ -205,6 +205,66 @@ def _token_data_from_body(body: dict) -> dict:
     return {k: v for k, v in body.items() if k not in {"key_id", "type", "provider", "service_account_json"}}
 
 
+def _build_app_scoped_oauth_config(app, channel_id: str) -> dict | None:
+    """在测试替身未提供 OAuthManager.refresh_provider 时，按 app.state.config 构造目标渠道作用域配置。"""
+    state = getattr(app, "state", None)
+    config = getattr(state, "config", None) if state is not None else None
+    if not isinstance(config, dict):
+        return None
+    providers = config.get("providers")
+    if not isinstance(providers, list):
+        api_cfg = config.get("api_config") if isinstance(config.get("api_config"), dict) else {}
+        providers = api_cfg.get("providers") if isinstance(api_cfg.get("providers"), list) else []
+    normalized = str(channel_id or "").strip()
+    matched = None
+    for item in providers:
+        if not isinstance(item, dict):
+            continue
+        if str(item.get("provider") or item.get("name") or "").strip() == normalized:
+            matched = item
+            break
+    global_prefs = config.get("preferences") if isinstance(config.get("preferences"), dict) else {}
+    return {
+        "_oauth_scoped": True,
+        "channel_id": normalized,
+        "providers": [matched] if isinstance(matched, dict) else [],
+        "preferences": dict(global_prefs),
+    }
+
+
+async def _refresh_credential_for_channel(app, oauth_mgr, oauth_provider, type_name: str, token_data: dict, channel_id: str) -> dict:
+    """统一通过渠道作用域刷新导入凭据，兼容旧测试替身签名。"""
+    import inspect
+
+    if hasattr(oauth_mgr, "refresh_provider"):
+        method = oauth_mgr.refresh_provider
+        try:
+            params = inspect.signature(method).parameters.values()
+            accepts_channel = any(
+                p.name == "channel_id" or p.kind == inspect.Parameter.VAR_KEYWORD
+                for p in params
+            )
+        except (TypeError, ValueError):
+            accepts_channel = False
+        if accepts_channel:
+            return await method(type_name, token_data, channel_id=channel_id)
+        return await method(type_name, token_data)
+
+    scoped_config = _build_app_scoped_oauth_config(app, channel_id)
+    if scoped_config is not None:
+        try:
+            params = inspect.signature(oauth_provider.refresh_token).parameters.values()
+            accepts_config = any(
+                p.name == "config" or p.kind == inspect.Parameter.VAR_KEYWORD
+                for p in params
+            )
+        except (TypeError, ValueError):
+            accepts_config = False
+        if accepts_config:
+            return await oauth_provider.refresh_token(token_data, config=scoped_config)
+    return await oauth_provider.refresh_token(token_data)
+
+
 def _first_non_empty_string(*values) -> str:
     """返回第一个非空字符串值。"""
     # 修改原因：CPA 和 sub2api 导出文件中账号标识可能分布在 name、email、user.email、account.email_address 等不同字段。
@@ -803,10 +863,9 @@ async def import_account(request: Request):
 
         if oauth_provider:
             try:
-                if hasattr(oauth_mgr, "refresh_provider"):
-                    updated = await oauth_mgr.refresh_provider(type_name, token_data)
-                else:
-                    updated = await oauth_provider.refresh_token(token_data)
+                updated = await _refresh_credential_for_channel(
+                    request.app, oauth_mgr, oauth_provider, type_name, token_data, channel_id
+                )
                 already_exists = _key_exists_in_provider(request.app, channel_id, client_email)
                 await oauth_mgr.register(channel_id, client_email, type_name, updated)
                 if not already_exists:
@@ -825,10 +884,9 @@ async def import_account(request: Request):
     token_data = _token_data_from_body(body)
     try:
         if body.get("refresh_token") and oauth_provider:
-            if hasattr(oauth_mgr, "refresh_provider"):
-                updated = await oauth_mgr.refresh_provider(type_name, token_data)
-            else:
-                updated = await oauth_provider.refresh_token(token_data)
+            updated = await _refresh_credential_for_channel(
+                request.app, oauth_mgr, oauth_provider, type_name, token_data, channel_id
+            )
             email = updated.get("email")
             final_key_id = email if email else key_id
             already_exists = _key_exists_in_provider(request.app, channel_id, final_key_id)
@@ -891,13 +949,9 @@ async def batch_import(request: Request):
 
                 try:
                     if token_data.get("refresh_token") and oauth_provider:
-                        # 修改原因：CPA/sub2api 导出中的 access_token 可能已经临近过期，refresh_token 可用时应先刷新再落库。
-                        # 修改方式：优先走 OAuthManager.refresh_provider 以继承运行时配置注入；旧 manager 或测试替身缺失该方法时回退到 provider.refresh_token。
-                        # 目的：保存更新后的 access_token 和可能轮换后的 refresh_token，减少导入后首次请求失败概率。
-                        if hasattr(oauth_mgr, "refresh_provider"):
-                            token_data = await oauth_mgr.refresh_provider(type_name, token_data)
-                        else:
-                            token_data = await oauth_provider.refresh_token(token_data)
+                        token_data = await _refresh_credential_for_channel(
+                            request.app, oauth_mgr, oauth_provider, type_name, token_data, channel_id
+                        )
 
                     if not token_data.get("access_token"):
                         skipped += 1

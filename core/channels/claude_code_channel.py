@@ -28,7 +28,7 @@ from typing import Any
 
 import httpx
 
-from core.oauth.base import OAuthProvider
+from core.oauth.base import OAuthProvider, resolve_oauth_provider_context
 from core.channels.claude_channel import (
     fetch_claude_response_stream,
     fetch_claude_response,
@@ -326,6 +326,29 @@ class ClaudeCodeProvider(OAuthProvider):
     # 目的：保证与 Anthropic 白名单一致。
     localhost_redirect_uri = DEFAULT_REDIRECT_URI
 
+    def __init__(self):
+        self._config_getter = None
+
+    def set_config_getter(self, config_getter):
+        self._config_getter = config_getter
+
+    def _get_runtime_config(self) -> dict:
+        if not callable(self._config_getter):
+            return {}
+        try:
+            cfg = self._config_getter()
+        except Exception:
+            return {}
+        return cfg if isinstance(cfg, dict) else {}
+
+    def _resolve_provider_and_proxy(self, config: dict | None = None) -> tuple[dict, str | None]:
+        return resolve_oauth_provider_context(
+            config,
+            fallback_getter=self._get_runtime_config,
+            engines=("claude-code",),
+            include_env_proxy=True,
+        )
+
     @property
     def type_name(self) -> str:
         return "claude-code"
@@ -413,8 +436,9 @@ class ClaudeCodeProvider(OAuthProvider):
 
         # 从渠道 base_url 推导 usage 端点（走反代），fallback 到官方直连
         usage_url = "https://api.anthropic.com/api/oauth/usage"
-        if config and isinstance(config, dict):
-            base = config.get("base_url", "") or ""
+        provider_cfg, proxy = self._resolve_provider_and_proxy(config)
+        if provider_cfg:
+            base = provider_cfg.get("base_url", "") or ""
             if base:
                 from urllib.parse import urlparse
                 host = urlparse(base).netloc.lower()
@@ -433,8 +457,9 @@ class ClaudeCodeProvider(OAuthProvider):
         # 推导 profile 端点（与 usage 同域）
         profile_url = usage_url.replace("/api/oauth/usage", "/api/oauth/profile")
 
+        client_kwargs = {"timeout": 15, **({"proxy": proxy} if proxy else {})}
         try:
-            async with httpx.AsyncClient(timeout=15) as client:
+            async with httpx.AsyncClient(**client_kwargs) as client:
                 import asyncio as _asyncio
                 usage_task = client.get(usage_url, headers=headers)
                 profile_task = client.get(profile_url, headers=headers)
@@ -556,22 +581,18 @@ class ClaudeCodeProvider(OAuthProvider):
             )
 
     def _resolve_token_url(self, config: dict | None = None) -> str:
-        """动态读取 token_url，支持反代。"""
-        if config and isinstance(config, dict):
-            providers = config.get("providers", [])
-            for p in providers:
-                if isinstance(p, dict) and p.get("engine") == "claude-code":
-                    custom = p.get("token_url") or p.get("preferences", {}).get("token_url")
-                    if custom:
-                        # 修改原因：token_url 可能配置为根域、/v1 或完整 /v1/oauth/token，不能简单重复拼 /v1。
-                        # 修改方式：先去掉尾斜杠，再分别识别完整 endpoint、/v1 前缀和根域三种形式。
-                        # 目的：让前端保存反代地址后，exchange 与 refresh 都能请求正确 endpoint。
-                        url = str(custom).strip().rstrip("/")
-                        if url.endswith("/oauth/token"):
-                            return url
-                        if url.endswith("/v1"):
-                            return f"{url}/oauth/token"
-                        return f"{url}/v1/oauth/token"
+        """动态读取当前目标渠道的 token_url，支持反代。"""
+        provider_cfg, _ = self._resolve_provider_and_proxy(config)
+        if provider_cfg:
+            prefs = provider_cfg.get("preferences") if isinstance(provider_cfg.get("preferences"), dict) else {}
+            custom = provider_cfg.get("token_url") or prefs.get("token_url")
+            if custom:
+                url = str(custom).strip().rstrip("/")
+                if url.endswith("/oauth/token"):
+                    return url
+                if url.endswith("/v1"):
+                    return f"{url}/oauth/token"
+                return f"{url}/v1/oauth/token"
         return DEFAULT_TOKEN_URL
 
     async def _post_token_json(
@@ -582,6 +603,8 @@ class ClaudeCodeProvider(OAuthProvider):
     ) -> dict:
         """向 token endpoint 发 JSON POST（Claude 用 JSON 不用 form）。"""
         token_url = self._resolve_token_url(config)
+        _, proxy = self._resolve_provider_and_proxy(config)
+        client_kwargs = {"timeout": 30, **({"proxy": proxy} if proxy else {})}
         headers = {
             "Content-Type": "application/json",
             "Accept": "application/json, text/plain, */*",
@@ -593,7 +616,7 @@ class ClaudeCodeProvider(OAuthProvider):
             if refresh_token:
                 self._raise_if_refresh_blocked(refresh_token)
             try:
-                async with httpx.AsyncClient(timeout=30) as client:
+                async with httpx.AsyncClient(**client_kwargs) as client:
                     response = await client.post(token_url, json=data, headers=headers)
                 if response.status_code >= 400:
                     message = getattr(response, "text", "")

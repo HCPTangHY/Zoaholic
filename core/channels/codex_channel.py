@@ -13,7 +13,7 @@ from urllib.parse import urlencode
 
 import httpx
 
-from core.oauth.base import OAuthProvider
+from core.oauth.base import OAuthProvider, resolve_oauth_provider_context
 from core.channels.openai_responses_channel import (
     fetch_responses_stream,
     fetch_responses_response,
@@ -322,61 +322,46 @@ class CodexProvider(OAuthProvider):
             return {}
         return config if isinstance(config, dict) else {}
 
+    def _resolve_provider_config(self, config: dict | None = None) -> dict:
+        provider, _ = resolve_oauth_provider_context(
+            config,
+            fallback_getter=self._get_runtime_config,
+            engines=("codex",),
+            include_env_proxy=False,
+        )
+        return provider
+
     def _resolve_token_url(self, config: dict | None = None) -> str:
-        """从当前运行时配置动态获取 token_url，未配置则用默认值。"""
-        # 修改原因：token_url 会由前端写入 api.yaml 并同步到 app.state.config，不能在启动时固化。
-        # 修改方式：每次请求前遍历当前 providers，找到 engine=codex 的 token_url 后规范化为 /oauth/token endpoint。
-        # 目的：保存配置后不重启服务也能让 OAuth token exchange/refresh 使用新地址。
-        runtime_config = config if config is not None else self._get_runtime_config()
-        for provider in (runtime_config or {}).get("providers", []):
-            if not isinstance(provider, dict):
-                continue
-            if provider.get("engine") != "codex":
-                continue
-            custom = provider.get("token_url")
+        """从当前目标渠道配置动态获取 token_url，未配置则用默认值。"""
+        provider = self._resolve_provider_config(config)
+        if provider:
+            prefs = provider.get("preferences") if isinstance(provider.get("preferences"), dict) else {}
+            custom = provider.get("token_url") or prefs.get("token_url")
             custom = custom.strip() if isinstance(custom, str) else custom
             if custom:
                 if "/oauth/token" in custom:
                     return custom
                 return str(custom).rstrip("/") + "/oauth/token"
-            break
         return DEFAULT_TOKEN_URL
 
     def _resolve_proxy(self, config: dict | None = None) -> str | None:
-        """从当前运行时配置动态获取 codex provider 的 proxy。"""
-        runtime_config = config if config is not None else self._get_runtime_config()
-        # provider 级 proxy
-        for provider in (runtime_config or {}).get("providers", []):
-            if not isinstance(provider, dict):
-                continue
-            if provider.get("engine") != "codex":
-                continue
-            proxy = provider.get("preferences", {}).get("proxy")
-            if isinstance(proxy, str) and proxy.strip():
-                return proxy.strip()
-            break
-        # 全局 proxy
-        global_proxy = (runtime_config or {}).get("preferences", {}).get("proxy")
-        if isinstance(global_proxy, str) and global_proxy.strip():
-            return global_proxy.strip()
-        return None
+        """从当前目标渠道配置动态获取 codex provider 的 proxy。"""
+        _, proxy = resolve_oauth_provider_context(
+            config,
+            fallback_getter=self._get_runtime_config,
+            engines=("codex",),
+            include_env_proxy=True,
+        )
+        return proxy
 
     def _resolve_base_url(self, config: dict | None = None) -> str:
-        """从当前运行时配置动态获取 Codex API base_url。"""
-        # 修改原因：额度查询需要访问 OpenAI API 端点，而用户可能在 api.yaml 中配置了 Codex API 反代地址。
-        # 修改方式：每次查询前遍历当前 providers，找到 engine=codex 的 base_url；未配置时回退 OpenAI 默认地址。
-        # 目的：让 quota 查询和真实 Codex 请求访问同一个上游 API 地址。
-        runtime_config = config if config is not None else self._get_runtime_config()
-        for provider in (runtime_config or {}).get("providers", []):
-            if not isinstance(provider, dict):
-                continue
-            if provider.get("engine") != "codex":
-                continue
+        """从当前目标渠道配置动态获取 Codex API base_url。"""
+        provider = self._resolve_provider_config(config)
+        if provider:
             custom = provider.get("base_url")
             custom = custom.strip() if isinstance(custom, str) else custom
             if custom:
                 return str(custom)
-            break
         return DEFAULT_BASE_URL
 
     @staticmethod

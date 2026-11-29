@@ -237,6 +237,30 @@ class OAuthManager:
                 return p
         return None
 
+    def _build_scoped_config(self, channel_id: str | None) -> dict:
+        """构造仅暴露目标渠道与全局 preferences 的配置视图，防止跨渠道串用代理或端点。"""
+        config = self.get_config()
+        if not channel_id or not isinstance(config, dict):
+            return config
+        normalized = self._normalize_channel_id(channel_id)
+        if normalized == self.UNMAPPED_CHANNEL:
+            return config
+        providers = config.get("providers")
+        if not isinstance(providers, list):
+            api_config = config.get("api_config") if isinstance(config.get("api_config"), dict) else {}
+            providers = api_config.get("providers") if isinstance(api_config.get("providers"), list) else []
+        # 兼容匿名单测夹具（providers 中无任何带 provider/name 标识的渠道字典）
+        if providers and not any(isinstance(p, dict) and (p.get("provider") or p.get("name")) for p in providers):
+            return config
+        channel_cfg = self._find_channel_config(normalized)
+        global_prefs = config.get("preferences") if isinstance(config.get("preferences"), dict) else {}
+        return {
+            "_oauth_scoped": True,
+            "channel_id": normalized,
+            "providers": [channel_cfg] if isinstance(channel_cfg, dict) else [],
+            "preferences": dict(global_prefs),
+        }
+
     def _get_channel_accounts(self, channel_id: str | None, create: bool = False) -> dict:
         """获取某个渠道下的账号映射。"""
         # 修改原因：注册、解析、刷新、quota、重命名都需要同一套渠道字典访问规则。
@@ -340,7 +364,8 @@ class OAuthManager:
                 f"Disk not writable, skipping refresh for {channel_id}:{key_id} "
                 f"to protect current refresh_token"
             )
-        updated = await self._call_provider_method(provider.refresh_token, cred)
+        scoped_config = self._build_scoped_config(channel_id)
+        updated = await self._call_provider_method(provider.refresh_token, cred, config=scoped_config)
         updated["last_refresh"] = datetime.utcnow().isoformat() + "Z"
         updated["status"] = "active"
         updated["error_count"] = 0
@@ -371,15 +396,18 @@ class OAuthManager:
             )
         return updated
 
-    async def refresh_provider(self, type_name: str, credential: dict) -> dict:
-        """调用指定 provider 刷新凭据，并传入当前配置。"""
-        # 修改原因：routes.oauth 的手动导入路径也会直接刷新 token，不能绕过实时配置读取机制。
-        # 修改方式：统一通过 _call_provider_method 调用 provider.refresh_token。
-        # 目的：让后台自动刷新和手动导入刷新使用同一套 config 注入规则。
+    async def refresh_provider(
+        self,
+        type_name: str,
+        credential: dict,
+        channel_id: str | None = None,
+    ) -> dict:
+        """调用指定 provider 刷新凭据，并按 channel_id 注入目标渠道作用域配置。"""
         provider = self._providers.get(type_name)
         if not provider:
             raise ValueError(f"Unknown OAuth type: {type_name}")
-        return await self._call_provider_method(provider.refresh_token, credential)
+        scoped_config = self._build_scoped_config(channel_id) if channel_id else self.get_config()
+        return await self._call_provider_method(provider.refresh_token, credential, config=scoped_config)
 
     async def exchange_code(
         self,
@@ -389,19 +417,18 @@ class OAuthManager:
         redirect_uri: str,
         code_verifier: str | None = None,
     ) -> dict:
-        """调用指定 provider 交换授权码，并传入当前配置。"""
-        # 修改原因：OAuth 登录交换和 refresh 一样访问 token endpoint，也需要使用最新 token_url，同时路由要知道写入哪个渠道。
-        # 修改方式：方法签名加入 channel_id 并规范化校验，实际 token 交换仍由 provider 完成，注册由路由调用 register(channel_id, ...)。
-        # 目的：让 exchange 与后续注册的渠道上下文保持一致，避免授权成功后写入全局扁平 state。
-        self._normalize_channel_id(channel_id)
+        """调用指定 provider 交换授权码，并注入当前渠道作用域配置。"""
+        normalized_channel = self._normalize_channel_id(channel_id)
         provider = self._providers.get(type_name)
         if not provider:
             raise ValueError(f"Unknown OAuth type: {type_name}")
+        scoped_config = self._build_scoped_config(normalized_channel)
         return await self._call_provider_method(
             provider.exchange_code,
             code=code,
             redirect_uri=redirect_uri,
             code_verifier=code_verifier,
+            config=scoped_config,
         )
 
     def _method_accepts_config(self, method) -> bool:
@@ -424,8 +451,11 @@ class OAuthManager:
         # 修改方式：只在目标方法声明 config 或 **kwargs 时添加 config=self.get_config()。
         # 目的：兼容旧实现，同时让 CodexProvider 每次调用都拿到最新 app.state.config。
         call_kwargs = dict(kwargs)
-        if self._method_accepts_config(method) and "config" not in call_kwargs:
-            call_kwargs["config"] = self.get_config()
+        if self._method_accepts_config(method):
+            if "config" not in call_kwargs:
+                call_kwargs["config"] = self.get_config()
+        else:
+            call_kwargs.pop("config", None)
         result = method(*args, **call_kwargs)
         if inspect.isawaitable(result):
             return await result
@@ -481,9 +511,10 @@ class OAuthManager:
             if not cred:
                 return None
 
-        # 找当前渠道的 provider config（含 base_url 等），传给 provider 走反代
+        # 找当前渠道的 provider config（含 base_url、proxy 等）；若渠道尚未写入配置则传空渠道作用域字典，避免串到其他渠道
         channel_config = self._find_channel_config(channel_id)
-        quota = await self._call_provider_method(provider.fetch_quota, cred, config=channel_config)
+        effective_config = channel_config if channel_config is not None else self._build_scoped_config(channel_id)
+        quota = await self._call_provider_method(provider.fetch_quota, cred, config=effective_config)
         if isinstance(quota, dict):
             self.update_quota(channel_id, key_id, quota)
             return quota

@@ -747,6 +747,8 @@ class ModelRequestHandler:
 
         status_code = 500
         error_message = ""
+        has_upstream_attempt = False
+        consecutive_preflight_skips = 0
 
         index = 0  # 渠道游标，可在同优先级组内回退。
         attempts = 0  # 请求级计数只增不减，不能随游标或候选列表重置。
@@ -875,7 +877,7 @@ class ModelRequestHandler:
                 max_attempts = min(500, attempts + len(matching_providers) + _calc_retry_count(matching_providers))
 
         async def _leave_virtual_route():
-            nonlocal matching_providers, num_matching_providers, index, _left_virtual_route
+            nonlocal matching_providers, num_matching_providers, index, _left_virtual_route, consecutive_preflight_skips
             if not _is_virtual_route or _left_virtual_route or override_providers or attempts >= 500:
                 return False
             _left_virtual_route = True
@@ -895,6 +897,7 @@ class ModelRequestHandler:
             )
             num_matching_providers = len(matching_providers)
             index = 0
+            consecutive_preflight_skips = 0
             _accept_regular_route()
             return bool(matching_providers)
 
@@ -940,6 +943,9 @@ class ModelRequestHandler:
             # 修改方式：本次请求内失败次数 >= 该 provider 可用 key 数 → 直接跳过。
             # 目的：每个 provider 在一次请求内最多尝试「可用 key 数」次，然后强制降级。
             if not provider_is_byok and _provider_attempt_counts.get(provider_name, 0) >= _provider_key_slots(provider):
+                consecutive_preflight_skips += 1
+                if not _is_virtual_route and consecutive_preflight_skips >= num_matching_providers:
+                    break
                 continue
 
             # 检查是否所有 API 密钥都被速率限制
@@ -954,10 +960,17 @@ class ModelRequestHandler:
             # 目的：避免 "*" 被本地限流、冷却或禁用逻辑当成真实 provider key 处理。
             if not override_providers and provider_circular_list and not provider_is_byok:
                 if await provider_circular_list.is_all_rate_limited(original_model):
-                    error_message = "All API keys are rate limited and stop auto retry!"
+                    if not has_upstream_attempt:
+                        status_code = 503
+                        error_message = "No available upstream API keys at the moment (all keys are rate limited or cooling down)"
+                    consecutive_preflight_skips += 1
                     if num_matching_providers == 1:
                         if await _leave_virtual_route():
                             continue
+                        logger.warning(
+                            "Upstream key pool exhausted for model %s (provider=%s), returning %s",
+                            request_model_name, provider_name, status_code,
+                        )
                         break
                     # 虚拟路由：检查同 priority group 是否全部耗尽
                     if _is_virtual_route:
@@ -984,9 +997,24 @@ class ModelRequestHandler:
                         if grp_end >= num_matching_providers:
                             if await _leave_virtual_route():
                                 continue
+                            logger.warning(
+                                "Upstream key pool exhausted across virtual route for model %s, returning %s",
+                                request_model_name, status_code,
+                            )
                             break
                         index = grp_end
+                        continue
+                    if consecutive_preflight_skips >= num_matching_providers:
+                        if await _leave_virtual_route():
+                            continue
+                        logger.warning(
+                            "Upstream key pool exhausted across all %d providers for model %s, returning %s",
+                            num_matching_providers, request_model_name, status_code,
+                        )
+                        break
                     continue
+
+            consecutive_preflight_skips = 0
 
             passthrough_ctx = None
             if dialect_id and original_payload is not None and isinstance(request_data, RequestModel):
@@ -1116,6 +1144,7 @@ class ModelRequestHandler:
                 pass
 
             try:
+                has_upstream_attempt = True
                 process_fn = process_request_passthrough if (passthrough_ctx and passthrough_ctx.enabled) else process_request
                 # 修改原因：只有 BYOK provider 才应使用请求中的真实上游 key；普通 provider 仍按配置 key pool 轮换。
                 # 修改方式：按当前 provider 是否为 BYOK provider 计算 effective_force_api_key，并传给普通和透传路径。
@@ -1410,6 +1439,7 @@ class ModelRequestHandler:
                     _accept_regular_route()
                     # 重建后不清除已用次数；普通路由不重新进入虚拟链路。
                     index = 0
+                    consecutive_preflight_skips = 0
                 # 未重建时游标正常前进，再次命中渠道时由 key pool 轮换 key。
 
                 # 有些错误并没有请求成功，所以需要删除请求记录

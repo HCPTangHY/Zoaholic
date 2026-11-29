@@ -113,18 +113,37 @@ def make_case(monkeypatch):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("priorities", [[0, 1, 2, 3], [0, 0, 1, 1], [0, 0], [None, None]])
+@pytest.mark.parametrize("priorities", [[None], [None, None], [0, 1, 2, 3], [0, 0, 1, 1], [0, 0]])
 async def test_all_channels_limited_terminate_and_record_failure(make_case, priorities):
     providers = [provider(f"p{i}", p) for i, p in enumerate(priorities)]
     pools = {p["provider"]: Pool(limited=True) for p in providers}
     case = make_case(providers, pools)
     response = await asyncio.wait_for(case.handler.request_model(request(), 0, None), 1)
-    assert response.status_code >= 400
+    assert response.status_code == 503
     assert "rate limited" in json.loads(response.body)["error"]["message"]
     assert case.attempts == []
     assert len(case.stats) == 1
+    assert case.stats[0]["status_code"] == 503
     assert case.info["success"] is False
-    assert sum(len(p.checked_models) for p in pools.values()) <= 100
+    if all(p is None for p in priorities):
+        assert sum(len(p.checked_models) for p in pools.values()) == len(providers)
+    else:
+        assert sum(len(p.checked_models) for p in pools.values()) <= 100
+
+
+@pytest.mark.asyncio
+async def test_real_upstream_error_not_overwritten_by_later_exhausted_pool(make_case):
+    async def fail_502(data, chosen):
+        raise HTTPException(502, "bad gateway from p0")
+
+    providers = [provider("p0", None), provider("p1", None)]
+    pools = {"p0": Pool(slots=1, limited=False), "p1": Pool(slots=1, limited=True)}
+    case = make_case(providers, pools, process=fail_502)
+    response = await asyncio.wait_for(case.handler.request_model(request(), 0, None), 1)
+    assert response.status_code == 502
+    assert "bad gateway from p0" in json.loads(response.body)["error"]["message"]
+    assert case.attempts == ["p0"]
+    assert case.stats[0]["status_code"] == 502
 
 
 @pytest.mark.asyncio

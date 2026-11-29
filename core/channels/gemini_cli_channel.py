@@ -12,7 +12,7 @@ from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 import httpx
 
-from core.oauth.base import OAuthProvider
+from core.oauth.base import OAuthProvider, resolve_oauth_provider_context
 from core.channels.gemini_channel import (
     fetch_gemini_response,
     fetch_gemini_response_stream,
@@ -103,34 +103,40 @@ class GeminiCLIProvider(OAuthProvider):
             return url
         return f"{url}/token"
 
+    def _resolve_provider_config(self, config: dict | None = None) -> dict:
+        provider, _ = resolve_oauth_provider_context(
+            config,
+            fallback_getter=self._get_runtime_config,
+            engines=("gemini-cli",),
+            include_env_proxy=False,
+        )
+        return provider
+
+    def _resolve_proxy(self, config: dict | None = None) -> str | None:
+        _, proxy = resolve_oauth_provider_context(
+            config,
+            fallback_getter=self._get_runtime_config,
+            engines=("gemini-cli",),
+            include_env_proxy=True,
+        )
+        return proxy
+
     def _resolve_token_url(self, config: dict | None = None) -> str:
-        """从渠道配置动态读取 token_url，未配置时使用 Google 默认 endpoint。"""
-        # 修改原因：Gemini CLI OAuth 渠道的 token_url 与普通 provider 配置一起保存，不能在 provider 创建时固定。
-        # 修改方式：每次请求前遍历当前 providers，匹配 engine=gemini-cli 后读取 token_url 或 preferences.token_url。
-        # 目的：支持用户保存新的 Google OAuth 反代地址后无需重启服务即可生效。
-        runtime_config = config if config is not None else self._get_runtime_config()
-        for provider in (runtime_config or {}).get("providers", []):
-            if not isinstance(provider, dict):
-                continue
-            if provider.get("engine") != "gemini-cli":
-                continue
+        """从当前目标渠道配置读取 token_url，未配置时使用 Google 默认 endpoint。"""
+        provider = self._resolve_provider_config(config)
+        if provider:
             preferences = provider.get("preferences") if isinstance(provider.get("preferences"), dict) else {}
             custom = provider.get("token_url") or preferences.get("token_url")
             custom = custom.strip() if isinstance(custom, str) else custom
             if custom:
                 return self._normalize_token_url(str(custom))
-            break
         return TOKEN_URL
 
     def _resolve_project_id(self, config: dict | None = None) -> str:
-        """从当前 Gemini CLI provider 配置读取 Google Cloud project_id。"""
-        # 修改原因：CPA 的 Gemini CLI 请求会把 project 写入 cloudcode-pa v1internal payload，原实现完全没有读取 project_id。
-        # 修改方式：授权交换时从 provider 顶层或 preferences 中读取 project_id/project，并随凭据保存。
-        # 目的：让登录生成的 OAuth 账号保留 Cloud Code Assist 调用所需的项目标识，同时兼容未配置项目的旧账号。
-        runtime_config = config if config is not None else self._get_runtime_config()
-        for provider in (runtime_config or {}).get("providers", []):
-            if isinstance(provider, dict) and provider.get("engine") == "gemini-cli":
-                return _extract_gemini_cli_project_id(provider)
+        """从当前目标 Gemini CLI provider 配置读取 Google Cloud project_id。"""
+        provider = self._resolve_provider_config(config)
+        if provider:
+            return _extract_gemini_cli_project_id(provider)
         return ""
 
     def get_default_base_url(self) -> str:
@@ -170,7 +176,7 @@ class GeminiCLIProvider(OAuthProvider):
             "grant_type": "authorization_code",
         }
         token_response = await self._post_token_form(data, config=config)
-        email = await self._fetch_email(token_response.get("access_token"))
+        email = await self._fetch_email(token_response.get("access_token"), config=config)
         project_id = self._resolve_project_id(config)
         return self._build_credential({}, token_response, email, project_id=project_id)
 
@@ -194,7 +200,9 @@ class GeminiCLIProvider(OAuthProvider):
         # 修改方式：httpx.AsyncClient.post 使用 data= 参数，并在请求前动态解析 token_url。
         # 目的：保持与 Google OAuth 标准和 CPA Gemini 实现一致。
         token_url = self._resolve_token_url(config)
-        async with httpx.AsyncClient(timeout=30) as client:
+        proxy = self._resolve_proxy(config)
+        client_kwargs = {"timeout": 30, **({"proxy": proxy} if proxy else {})}
+        async with httpx.AsyncClient(**client_kwargs) as client:
             response = await client.post(token_url, data=data)
             if response.status_code >= 400:
                 raise ValueError(f"{response.status_code} {response.text}")
@@ -203,15 +211,14 @@ class GeminiCLIProvider(OAuthProvider):
             raise ValueError("Invalid token response")
         return payload
 
-    async def _fetch_email(self, access_token: str | None) -> str:
+    async def _fetch_email(self, access_token: str | None, config: dict | None = None) -> str:
         """用 access_token 调 Google userinfo 获取邮箱。"""
-        # 修改原因：Google token response 不保证直接包含邮箱，CPA 会额外请求 userinfo。
-        # 修改方式：授权码交换成功后用 Bearer access_token 请求 userinfo；失败时返回空字符串，不阻断登录。
-        # 目的：尽量用邮箱作为 OAuth 账号 key_id，同时保留无邮箱响应的兼容性。
         if not access_token:
             return ""
+        proxy = self._resolve_proxy(config)
+        client_kwargs = {"timeout": 15, **({"proxy": proxy} if proxy else {})}
         try:
-            async with httpx.AsyncClient(timeout=15) as client:
+            async with httpx.AsyncClient(**client_kwargs) as client:
                 response = await client.get(USERINFO_URL, headers={"Authorization": f"Bearer {access_token}"})
         except Exception:
             return ""

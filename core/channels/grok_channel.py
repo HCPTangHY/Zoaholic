@@ -21,7 +21,7 @@ from urllib.parse import urlencode
 import httpx
 
 from core.log_config import logger
-from core.oauth.base import OAuthProvider
+from core.oauth.base import OAuthProvider, resolve_oauth_provider_context
 from core.channels.openai_responses_channel import (
     fetch_responses_stream,
     fetch_responses_response,
@@ -525,16 +525,19 @@ class GrokProvider(OAuthProvider):
         return config if isinstance(config, dict) else {}
 
     def _find_provider_config(self, config: dict | None = None) -> dict:
-        """找到当前 engine=grok 的 provider 配置。"""
-        runtime_config = config if config is not None else self._get_runtime_config()
-        for provider in (runtime_config or {}).get("providers", []):
-            if isinstance(provider, dict) and provider.get("engine") == "grok":
-                return provider
-        return {}
+        """找到当前目标 engine=grok 的 provider 配置。"""
+        provider, _ = resolve_oauth_provider_context(
+            config,
+            fallback_getter=self._get_runtime_config,
+            engines=("grok",),
+            include_env_proxy=False,
+        )
+        return provider
 
     def _resolve_token_url(self, config: dict | None = None) -> str:
         provider = self._find_provider_config(config)
-        custom = provider.get("token_url")
+        prefs = provider.get("preferences") if isinstance(provider.get("preferences"), dict) else {}
+        custom = provider.get("token_url") or prefs.get("token_url")
         if isinstance(custom, str) and custom.strip():
             custom = custom.strip()
             if "/oauth2/token" in custom:
@@ -543,15 +546,13 @@ class GrokProvider(OAuthProvider):
         return DEFAULT_TOKEN_URL
 
     def _resolve_proxy(self, config: dict | None = None) -> str | None:
-        provider = self._find_provider_config(config)
-        proxy = provider.get("preferences", {}).get("proxy")
-        if isinstance(proxy, str) and proxy.strip():
-            return proxy.strip()
-        runtime_config = config if config is not None else self._get_runtime_config()
-        global_proxy = (runtime_config or {}).get("preferences", {}).get("proxy")
-        if isinstance(global_proxy, str) and global_proxy.strip():
-            return global_proxy.strip()
-        return None
+        _, proxy = resolve_oauth_provider_context(
+            config,
+            fallback_getter=self._get_runtime_config,
+            engines=("grok",),
+            include_env_proxy=True,
+        )
+        return proxy
 
     def _resolve_base_url(self, config: dict | None = None) -> str:
         provider = self._find_provider_config(config)

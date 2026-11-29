@@ -23,7 +23,7 @@ from core.channels.gemini_channel import (
     get_gemini_payload,
 )
 from core.json_utils import json_dumps_text, json_loads
-from core.oauth.base import OAuthProvider
+from core.oauth.base import OAuthProvider, resolve_oauth_provider_context
 from core.stream_utils import aiter_decoded_lines
 from core.utils import get_model_dict
 
@@ -259,21 +259,24 @@ class AntigravityProvider(OAuthProvider):
         return f"{url}/token"
 
     def _resolve_provider_config(self, config: dict | None = None) -> dict:
-        """从完整配置或单个 provider 配置中找到 Antigravity provider。"""
-        # 修改原因：OAuthManager 在 refresh/exchange 时传完整配置，在 fetch_quota 时传当前渠道配置。
-        # 修改方式：先识别单 provider dict，再兼容 providers 和 api_config.providers 两种列表位置。
-        # 目的：让所有 OAuth 调用路径都能使用同一套 token_url/base_url/project 解析逻辑。
-        runtime_config = config if isinstance(config, dict) else self._get_runtime_config()
-        if isinstance(runtime_config, dict) and runtime_config.get("engine") == "antigravity":
-            return runtime_config
-        providers = runtime_config.get("providers") if isinstance(runtime_config, dict) else None
-        if not isinstance(providers, list):
-            api_config = runtime_config.get("api_config") if isinstance(runtime_config, dict) else None
-            providers = api_config.get("providers") if isinstance(api_config, dict) and isinstance(api_config.get("providers"), list) else []
-        for provider in providers:
-            if isinstance(provider, dict) and provider.get("engine") == "antigravity":
-                return provider
-        return {}
+        """从渠道作用域配置、单渠道配置或完整配置中找到目标 Antigravity provider。"""
+        provider, _ = resolve_oauth_provider_context(
+            config,
+            fallback_getter=self._get_runtime_config,
+            engines=("antigravity",),
+            include_env_proxy=False,
+        )
+        return provider
+
+    def _resolve_proxy(self, config: dict | None = None) -> str | None:
+        """解析当前 Antigravity 渠道应使用的出站代理。"""
+        _, proxy = resolve_oauth_provider_context(
+            config,
+            fallback_getter=self._get_runtime_config,
+            engines=("antigravity",),
+            include_env_proxy=True,
+        )
+        return proxy
 
     def _resolve_token_url(self, config: dict | None = None) -> str:
         """从运行时配置读取 token endpoint，未配置时使用 Google 默认值。"""
@@ -330,7 +333,7 @@ class AntigravityProvider(OAuthProvider):
         }
         token_response = await self._post_token_form(data, config=config)
         access_token = token_response.get("access_token")
-        email = await self._fetch_email(access_token)
+        email = await self._fetch_email(access_token, config=config)
         load_payload = await self._load_code_assist(access_token, config=config)
         project_id = _extract_project_from_load_code_assist(load_payload) or _extract_antigravity_project_id(self._resolve_provider_config(config), include_context=False)
         if not project_id and access_token:
@@ -430,7 +433,9 @@ class AntigravityProvider(OAuthProvider):
         # 修改方式：每次请求动态解析 token_url，使用 httpx data= 生成 form body，只显式发送特殊 User-Agent。
         # 目的：保持 Google OAuth 标准格式，同时模拟 Antigravity executor 的 token refresh 行为。
         token_url = self._resolve_token_url(config)
-        async with httpx.AsyncClient(timeout=30, http2=False) as client:
+        proxy = self._resolve_proxy(config)
+        client_kwargs = {"timeout": 30, "http2": False, **({"proxy": proxy} if proxy else {})}
+        async with httpx.AsyncClient(**client_kwargs) as client:
             response = await client.post(token_url, data=data, headers={"User-Agent": TOKEN_USER_AGENT})
             if response.status_code >= 400:
                 raise ValueError(f"{response.status_code} {response.text}")
@@ -439,15 +444,14 @@ class AntigravityProvider(OAuthProvider):
             raise ValueError("Invalid token response")
         return payload
 
-    async def _fetch_email(self, access_token: str | None) -> str:
+    async def _fetch_email(self, access_token: str | None, config: dict | None = None) -> str:
         """用 access_token 调 Google userinfo 获取邮箱。"""
-        # 修改原因：Google token response 不保证包含邮箱，账号列表需要稳定 key_id 供管理端选择。
-        # 修改方式：授权码交换成功后请求 userinfo；失败时返回空字符串，不阻断登录。
-        # 目的：尽量用邮箱标识 OAuth 账号，同时兼容 userinfo 暂时不可用的情况。
         if not access_token:
             return ""
+        proxy = self._resolve_proxy(config)
+        client_kwargs = {"timeout": 15, "http2": False, **({"proxy": proxy} if proxy else {})}
         try:
-            async with httpx.AsyncClient(timeout=15, http2=False) as client:
+            async with httpx.AsyncClient(**client_kwargs) as client:
                 response = await client.get(USERINFO_URL, headers={"Authorization": f"Bearer {access_token}"})
         except Exception:
             return ""
@@ -475,6 +479,8 @@ class AntigravityProvider(OAuthProvider):
         # 修改方式：优先试官方直连域名，再 fallback 到用户配置的反代。
         # 目的：确保 quota 查询不受反代路径限制影响。
         bases = [DEFAULT_BASE_URL, FALLBACK_BASE_URL, self._resolve_base_url(config)]
+        proxy = self._resolve_proxy(config)
+        client_kwargs = {"timeout": 30, "http2": False, **({"proxy": proxy} if proxy else {})}
         seen: set[str] = set()
         for base in bases:
             normalized_base = str(base or "").rstrip("/")
@@ -483,7 +489,7 @@ class AntigravityProvider(OAuthProvider):
             seen.add(normalized_base)
             url = _build_antigravity_url_from_base(normalized_base, FETCH_AVAILABLE_MODELS_ACTION)
             try:
-                async with httpx.AsyncClient(timeout=30, http2=False) as client:
+                async with httpx.AsyncClient(**client_kwargs) as client:
                     response = await client.post(url, json={}, headers=headers)
                 if response.status_code < 400:
                     payload = response.json()
@@ -494,9 +500,6 @@ class AntigravityProvider(OAuthProvider):
 
     async def _load_code_assist(self, access_token: str | None, config: dict | None = None) -> dict:
         """调用 Antigravity loadCodeAssist，提取 IDE project 和 credits 信息。"""
-        # 修改原因：Antigravity 请求体中的 project 应尽量来自真实 loadCodeAssist，而不是随机占位。
-        # 修改方式：用 Antigravity 专用 UA 和 X-Goog-Api-Client 调用 primary base_url，失败时尝试 fallback。
-        # 目的：保持 IDE 启动流程指纹，并为后续请求保存 cloudaicompanionProject。
         if not access_token:
             return {}
         version = await get_antigravity_version()
@@ -508,6 +511,8 @@ class AntigravityProvider(OAuthProvider):
             "X-Goog-Api-Client": ANTIGRAVITY_API_CLIENT_HEADER,
         }
         bases = [self._resolve_base_url(config), FALLBACK_BASE_URL]
+        proxy = self._resolve_proxy(config)
+        client_kwargs = {"timeout": 30, "http2": False, **({"proxy": proxy} if proxy else {})}
         seen: set[str] = set()
         for base in bases:
             normalized_base = str(base or "").rstrip("/")
@@ -516,7 +521,7 @@ class AntigravityProvider(OAuthProvider):
             seen.add(normalized_base)
             url = _build_antigravity_url_from_base(normalized_base, LOAD_CODE_ASSIST_ACTION)
             try:
-                async with httpx.AsyncClient(timeout=30, http2=False) as client:
+                async with httpx.AsyncClient(**client_kwargs) as client:
                     response = await client.post(url, json=body, headers=headers)
                 if response.status_code < 400:
                     payload = response.json()
@@ -542,9 +547,11 @@ class AntigravityProvider(OAuthProvider):
             "X-Goog-Api-Client": ANTIGRAVITY_API_CLIENT_HEADER,
         }
         url = _build_antigravity_url_from_base(DEFAULT_BASE_URL, ONBOARD_USER_ACTION)
+        proxy = self._resolve_proxy(config)
+        client_kwargs = {"timeout": 30, "http2": False, **({"proxy": proxy} if proxy else {})}
         for attempt in range(ONBOARD_MAX_ATTEMPTS):
             try:
-                async with httpx.AsyncClient(timeout=30, http2=False) as client:
+                async with httpx.AsyncClient(**client_kwargs) as client:
                     response = await client.post(url, json=body, headers=headers)
                 if response.status_code != 200:
                     return ""
