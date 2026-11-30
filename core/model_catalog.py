@@ -216,21 +216,11 @@ def _post_models_for_key(api_index, config, api_list, models_list):
                                 continue
 
                             model_dict = get_model_dict(provider_item)
-                            # 识别被重定向的上游原名（出现在映射值中且与键不同的项）
-                            upstream_candidates = {v for k, v in model_dict.items() if v != k}
                             # 如果渠道配置了 model_prefix，只展示带前缀的模型名
                             prefix = provider_item.get('model_prefix', '').strip()
                             for model_item in model_dict.keys():
                                 # 跳过通配符标记，"*" 不是真实模型名
                                 if model_item == "*":
-                                    continue
-                                # 过滤掉作为别名映射上游的模型名
-                                # 比较时去掉 prefix，因为 upstream_candidates 存的是不带 prefix 的上游名
-                                bare_name = model_item[len(prefix):] if prefix and model_item.startswith(prefix) else model_item
-                                # 修改原因：有 model_prefix 时，get_model_dict 会生成 prefix+model -> model，导致所有模型都像别名映射。
-                                # 修改方式：只在没有 prefix 时按 bare_name 过滤纯重定向上游原名。
-                                # 目的：保留无前缀别名隐藏规则，同时让带前缀的对外模型名正常出现在列表中。
-                                if not prefix and bare_name in upstream_candidates:
                                     continue
                                 # 如果有前缀，只返回带前缀的模型名
                                 if prefix and not model_item.startswith(prefix):
@@ -286,22 +276,12 @@ def _post_models_for_key(api_index, config, api_list, models_list):
                                 continue
 
                             model_dict = get_model_dict(provider_item)
-                            # 识别被重定向的上游原名（出现在映射值中且与键不同的项）
-                            upstream_candidates = {v for k, v in model_dict.items() if v != k}
                             # 如果渠道配置了 model_prefix，只展示带前缀的模型名
                             prefix = provider_item.get('model_prefix', '').strip()
                             visible_model = configured_model if configured_model in model_dict else model
                             for model_item in model_dict.keys():
                                 # 跳过通配符标记，"*" 不是真实模型名
                                 if model_item == "*":
-                                    continue
-                                # 过滤掉作为别名映射上游的模型名
-                                # 比较时去掉 prefix，因为 upstream_candidates 存的是不带 prefix 的上游名
-                                bare_name = model_item[len(prefix):] if prefix and model_item.startswith(prefix) else model_item
-                                # 修改原因：有 model_prefix 时，get_model_dict 会生成 prefix+model -> model，导致所有模型都像别名映射。
-                                # 修改方式：只在没有 prefix 时按 bare_name 过滤纯重定向上游原名。
-                                # 目的：保留无前缀别名隐藏规则，同时让带前缀的对外模型名正常出现在列表中。
-                                if not prefix and bare_name in upstream_candidates:
                                     continue
                                 # 如果有前缀，只返回带前缀的模型名
                                 if prefix and not model_item.startswith(prefix):
@@ -382,25 +362,13 @@ def get_all_models(config, allowed_groups=None):
 
         # 使用映射缓存（若不存在则回退到实时计算）
         model_dict = provider.get("_model_dict_cache") or get_model_dict(provider)
-        
-        # 识别被重定向的上游原名（出现在映射值中且与键不同的项）
-        # 这些上游模型名不应该出现在模型列表中，只展示别名
-        upstream_candidates = {v for k, v in model_dict.items() if v != k}
-        
+
         # 如果渠道配置了 model_prefix，只展示带前缀的模型名
         prefix = provider.get('model_prefix', '').strip()
-        
+
         for model in model_dict.keys():
             # 跳过通配符标记，"*" 不是真实模型名
             if model == "*":
-                continue
-            # 过滤掉作为别名映射上游的模型名
-            # 比较时去掉 prefix，因为 upstream_candidates 存的是不带 prefix 的上游名
-            bare_name = model[len(prefix):] if prefix and model.startswith(prefix) else model
-            # 修改原因：有 model_prefix 时，get_model_dict 会生成 prefix+model -> model，导致所有模型都像别名映射。
-            # 修改方式：只在没有 prefix 时按 bare_name 过滤纯重定向上游原名。
-            # 目的：保留无前缀别名隐藏规则，同时让带前缀的对外模型名正常出现在列表中。
-            if not prefix and bare_name in upstream_candidates:
                 continue
             # 如果有前缀，只返回带前缀的模型名，过滤掉不带前缀的原始模型名
             if prefix and not model.startswith(prefix):

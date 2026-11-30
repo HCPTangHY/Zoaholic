@@ -21,10 +21,15 @@ import type { UseChannelsCoreResult } from './useChannelsCore';
 import type {
   ApiKeyObj,
   HeaderEntry,
-  ModelMapping,
   ProviderFormData,
   SubChannelFormData,
 } from '../types';
+import {
+  getAliasMapFromMappings,
+  getDisplayModelName,
+  parseProviderModels,
+  serializeProviderModels,
+} from '../lib/modelMappings';
 import {
   buildProviderApiPath,
   readBooleanPreference,
@@ -410,12 +415,7 @@ export function useChannelEditor(core: UseChannelsCoreResult): UseChannelEditorR
       else if (Array.isArray(activeProvider.api_keys)) parsedKeys = activeProvider.api_keys.map(parseApiKey);
 
       const rawModels = Array.isArray(activeProvider.model) ? activeProvider.model : Array.isArray(activeProvider.models) ? activeProvider.models : [];
-      const models: string[] = [];
-      const mappings: ModelMapping[] = [];
-      rawModels.forEach((m: any) => {
-        if (typeof m === 'string') models.push(m);
-        else if (m && typeof m === 'object') Object.entries(m).forEach(([upstream, alias]) => mappings.push({ from: alias as string, to: upstream }));
-      });
+      const { models, mappings } = parseProviderModels(rawModels);
 
       let groups = ['default'];
       if (Array.isArray(activeProvider.groups) && activeProvider.groups.length > 0) groups = activeProvider.groups;
@@ -438,12 +438,7 @@ export function useChannelEditor(core: UseChannelsCoreResult): UseChannelEditorR
       const rawSubChannels = Array.isArray(activeProvider.sub_channels) ? activeProvider.sub_channels : [];
       const subChannels: SubChannelFormData[] = rawSubChannels.map((sub: any) => {
         const subRawModels = Array.isArray(sub.model) ? sub.model : Array.isArray(sub.models) ? sub.models : [];
-        const subModels: string[] = [];
-        const subMappings: ModelMapping[] = [];
-        subRawModels.forEach((m: any) => {
-          if (typeof m === 'string') subModels.push(m);
-          else if (m && typeof m === 'object') Object.entries(m).forEach(([upstream, alias]) => subMappings.push({ from: alias as string, to: upstream }));
-        });
+        const { models: subModels, mappings: subMappings } = parseProviderModels(subRawModels);
         return {
           engine: sub.engine || '',
           models: subModels,
@@ -639,16 +634,11 @@ export function useChannelEditor(core: UseChannelsCoreResult): UseChannelEditorR
   };
 
   function getAliasMap(): Map<string, string> {
-    const map = new Map<string, string>();
-    formData?.mappings.forEach(m => {
-      if (m.from && m.to) map.set(m.to, m.from);
-    });
-    return map;
+    return getAliasMapFromMappings(formData?.mappings || []);
   }
 
   function getModelDisplayName(model: string): string {
-    const aliasMap = getAliasMap();
-    return aliasMap.get(model) || model;
+    return getDisplayModelName(model, formData?.mappings || []);
   }
 
   const openFetchModelsDialog = async () => {
@@ -971,8 +961,7 @@ export function useChannelEditor(core: UseChannelsCoreResult): UseChannelEditorR
       })
       .filter((x): x is string | Record<string, string> => x !== null);
     const finalApi = serializedKeys.length === 0 ? '' : serializedKeys.length === 1 ? serializedKeys[0] : serializedKeys;
-    const finalModels: any[] = [...formData.models];
-    formData.mappings.forEach(m => { if (m.from && m.to) finalModels.push({ [m.to]: m.from }); });
+    const finalModels = serializeProviderModels(formData.models, formData.mappings);
     let headersObj: any = undefined;
     let overridesObj: any = undefined;
     try {
@@ -1007,7 +996,10 @@ export function useChannelEditor(core: UseChannelsCoreResult): UseChannelEditorR
         post_body_parameter_overrides: overridesObj,
         status_code_overrides: statusCodeOverridesObj,
       },
-      sub_channels: formData.sub_channels.filter(sub => sub.engine).map(sub => ({ engine: sub.engine, model: sub.models.length > 0 ? sub.models : undefined })) || undefined,
+      sub_channels: formData.sub_channels.filter(sub => sub.engine).map(sub => {
+        const subModels = serializeProviderModels(sub.models, sub.mappings);
+        return { engine: sub.engine, model: subModels.length > 0 ? subModels : undefined };
+      }) || undefined,
     };
   };
 
@@ -1046,8 +1038,7 @@ export function useChannelEditor(core: UseChannelsCoreResult): UseChannelEditorR
       })
       .filter((x): x is string | Record<string, string> => x !== null);
     const finalApi = serializedKeys.length === 0 ? '' : serializedKeys.length === 1 ? serializedKeys[0] : serializedKeys;
-    const finalModels: any[] = [...formData.models];
-    formData.mappings.forEach(m => { if (m.from && m.to) finalModels.push({ [m.to]: m.from }); });
+    const finalModels = serializeProviderModels(formData.models, formData.mappings);
 
     let overridesObj: any;
     try { if (overridesJson.trim()) overridesObj = JSON.parse(overridesJson); } catch {
@@ -1092,8 +1083,7 @@ export function useChannelEditor(core: UseChannelsCoreResult): UseChannelEditorR
     const normalizedPoolSharing = formData.model_prefix.trim() ? !!formData.preferences.pool_sharing : false;
     const serializedPreferences = serializeChannelPreferences(formData.preferences);
     const serializedSubChannels = formData.sub_channels.filter(sub => sub.engine).map(sub => {
-      const subModels: any[] = [...sub.models];
-      sub.mappings.forEach(m => { if (m.from && m.to) subModels.push({ [m.to]: m.from }); });
+      const subModels = serializeProviderModels(sub.models, sub.mappings);
       const subObj: any = { engine: sub.engine, model: subModels.length > 0 ? subModels : undefined };
       if (sub.base_url) subObj.base_url = sub.base_url;
       if (sub.token_url) subObj.token_url = sub.token_url;

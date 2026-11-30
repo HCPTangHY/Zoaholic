@@ -23,6 +23,7 @@ import { RackCard, RackGrid, UiSlot } from './KeyComponents';
 import { FullKeyRow } from './FullKeyRow';
 
 import type { UseChannelEditorResult } from '../hooks/useChannelEditor';
+import { getDisplayModelName, removeProviderModelChip } from '../lib/modelMappings';
 
 // 修改原因：渠道编辑抽屉是 ChannelsPage 中最大的一块 JSX，需要独立为组件。
 // 修改方式：先整体承接原 Dialog/Sheet 内容，并通过 props 注入 useChannelEditor 返回值。
@@ -832,7 +833,11 @@ export function ChannelEditor({ state }: ChannelEditorProps) {
                             >
                               <span className="truncate max-w-[120px] sm:max-w-none">{displayName}</span>
                               {hasAlias && <span className="text-muted-foreground text-[10px] hidden sm:inline">({model})</span>}
-                              <button onClick={(e) => { e.stopPropagation(); updateFormData('models', formData.models.filter(m => m !== model)); }} className="text-muted-foreground hover:text-red-500"><X className="w-3 h-3" /></button>
+                              <button onClick={(e) => {
+                                e.stopPropagation();
+                                const cleaned = removeProviderModelChip(formData.models, formData.mappings, model);
+                                setFormData(prev => prev ? { ...prev, models: cleaned.models, mappings: cleaned.mappings } : prev);
+                              }} className="text-muted-foreground hover:text-red-500"><X className="w-3 h-3" /></button>
                             </span>
                           );
                         })}
@@ -1011,16 +1016,22 @@ export function ChannelEditor({ state }: ChannelEditorProps) {
                                 </div>
                                 <div className="bg-muted/50 border border-border rounded-lg p-2">
                                   <div className="flex flex-wrap gap-1.5 mb-2 max-h-[100px] overflow-y-auto">
-                                    {sub.models.map((model, mIdx) => (
-                                      <span key={mIdx} className="bg-background border border-border text-foreground text-xs font-mono px-1.5 py-0.5 rounded flex items-center gap-1">
-                                        {model}
-                                        <button onClick={() => {
-                                          const next = [...formData.sub_channels];
-                                          next[subIdx] = { ...next[subIdx], models: sub.models.filter((_, i) => i !== mIdx) };
-                                          updateFormData('sub_channels', next);
-                                        }} className="text-muted-foreground hover:text-red-500"><X className="w-3 h-3" /></button>
-                                      </span>
-                                    ))}
+                                    {sub.models.map((model, mIdx) => {
+                                      const displayName = getDisplayModelName(model, sub.mappings);
+                                      const hasAlias = displayName !== model;
+                                      return (
+                                        <span key={mIdx} className="bg-background border border-border text-foreground text-xs font-mono px-1.5 py-0.5 rounded flex items-center gap-1" title={hasAlias ? `${displayName} (原名: ${model})` : model}>
+                                          <span>{displayName}</span>
+                                          {hasAlias && <span className="text-muted-foreground text-[10px] hidden sm:inline">({model})</span>}
+                                          <button onClick={() => {
+                                            const next = [...formData.sub_channels];
+                                            const cleaned = removeProviderModelChip(sub.models, sub.mappings, model);
+                                            next[subIdx] = { ...next[subIdx], models: cleaned.models, mappings: cleaned.mappings };
+                                            updateFormData('sub_channels', next);
+                                          }} className="text-muted-foreground hover:text-red-500"><X className="w-3 h-3" /></button>
+                                        </span>
+                                      );
+                                    })}
                                   </div>
                                   <input
                                     type="text"

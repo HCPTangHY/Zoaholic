@@ -3,6 +3,7 @@ import type React from 'react';
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
 import { ProviderBatchActions } from './ProviderBatchActions';
 import { selectedProviderNames, type BatchProvider } from '../lib/batchProviders';
+import { countProviderModels } from '../lib/modelMappings';
 
 import { ProviderLogo } from '../../../components/ProviderLogos';
 import type { Segment } from '../types';
@@ -171,14 +172,14 @@ export function ProviderList({
             <div className="text-[10px] text-muted-foreground font-medium uppercase tracking-wider">子渠道</div>
             {(p.sub_channels || []).map((sub: any, subIdx: number) => {
               const subEnabled = sub.enabled !== false;
-              const subModels = Array.isArray(sub.model) ? sub.model : Array.isArray(sub.models) ? sub.models : [];
+              const subModelCount = countProviderModels(sub.model ?? sub.models);
               return (
                 <div key={subIdx} className={`flex items-center justify-between bg-muted/30 rounded-lg px-3 py-2 ${!subEnabled && 'opacity-50'}`}>
                   <div className="flex items-center gap-2 min-w-0">
                     <span className="text-muted-foreground text-xs">└</span>
                     <div className="min-w-0">
                       <div className="text-xs font-medium text-foreground truncate">{sub.remark || sub.engine || '?'}</div>
-                      <div className="text-[10px] text-muted-foreground">{subModels.length} 模型</div>
+                      <div className="text-[10px] text-muted-foreground">{subModelCount} 模型</div>
                     </div>
                     {!subEnabled && <span className="text-[10px] px-1.5 py-0.5 rounded bg-red-500/10 text-red-500 flex-shrink-0">禁用</span>}
                   </div>
@@ -492,8 +493,7 @@ export function ProviderList({
                   {/* 子渠道二级行 */}
                   {(p.sub_channels || []).map((sub: any, subIdx: number) => {
                     const subEnabled = sub.enabled !== false;
-                    const subModels = Array.isArray(sub.model) ? sub.model : Array.isArray(sub.models) ? sub.models : [];
-                    const subModelCount = subModels.filter((m: any) => typeof m === 'string').length;
+                    const subModelCount = countProviderModels(sub.model ?? sub.models);
                     const subPlugins = sub.preferences?.enabled_plugins || [];
                     return (
                       <tr key={`${idx}-sub-${subIdx}`} className={`transition-colors bg-muted/20 ${!subEnabled && 'opacity-50'}`}>
