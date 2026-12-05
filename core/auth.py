@@ -25,27 +25,50 @@ security = HTTPBearer(auto_error=False)  # 设置 auto_error=False 以便我们�
 rate_limiter = InMemoryRateLimiter()
 
 
+MAX_API_TOKEN_LENGTH = 8192
+
+
+def normalize_extracted_token(value: Optional[str]) -> Optional[str]:
+    """Normalize a single token, rejecting controls, whitespace and header lists."""
+    if not isinstance(value, str):
+        return None
+    # Do not strip away control characters before validating the input.
+    if any(ord(char) < 32 or 127 <= ord(char) <= 159 for char in value):
+        return None
+    token = value.strip(" ")
+    if not token or len(token) > MAX_API_TOKEN_LENGTH:
+        return None
+    if any(char.isspace() or char == "," for char in token):
+        return None
+    return token
+
+
+def parse_bearer_authorization(value: Optional[str]) -> Optional[str]:
+    """Accept only a Bearer scheme and one token, with ordinary space separators."""
+    if not isinstance(value, str):
+        return None
+    if any(ord(char) < 32 or 127 <= ord(char) <= 159 for char in value):
+        return None
+    scheme, separator, token = value.strip(" ").partition(" ")
+    if not separator or scheme.lower() != "bearer":
+        return None
+    return normalize_extracted_token(token)
+
+
 async def _extract_token(request: Request, credentials: Optional[HTTPAuthorizationCredentials] = None) -> Optional[str]:
-    """
-    从请求中提取 API token，支持两种方式：
-    1. x-api-key 头部
-    2. Authorization: Bearer <token>
-    """
-    # 优先使用 x-api-key
-    if request.headers.get("x-api-key"):
-        return request.headers.get("x-api-key")
-    
-    # 其次使用 Authorization Bearer
-    if credentials and credentials.credentials:
-        return credentials.credentials
-    
-    # 最后尝试手动解析 Authorization 头
+    """Prefer nonblank x-api-key, otherwise strictly parse the actual Bearer header."""
+    x_api_key = request.headers.get("x-api-key")
+    if x_api_key is not None and x_api_key.strip():
+        # An invalid nonblank key must not fall through to another identity.
+        return normalize_extracted_token(x_api_key)
+
     auth_header = request.headers.get("Authorization")
-    if auth_header:
-        parts = auth_header.split(" ")
-        if len(parts) > 1:
-            return parts[1]
-    
+    if auth_header is not None:
+        # HTTPBearer may hide malformed/unsupported headers; the raw header wins.
+        return parse_bearer_authorization(auth_header)
+
+    if credentials and isinstance(credentials.scheme, str) and credentials.scheme.lower() == "bearer":
+        return normalize_extracted_token(credentials.credentials)
     return None
 
 
