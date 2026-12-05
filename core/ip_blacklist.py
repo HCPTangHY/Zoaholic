@@ -10,6 +10,8 @@ from typing import Any, Iterable, Union
 from fastapi import HTTPException
 from fastapi.responses import JSONResponse
 
+from core.env import env_bool
+
 
 IPAddress = Union[IPv4Address, IPv6Address]
 IPNetwork = Union[IPv4Network, IPv6Network]
@@ -154,21 +156,34 @@ def raise_ip_blocked() -> None:
 
 
 def get_client_ip_from_request_info(default: str | None = None) -> str | None:
-    """从 middleware 初始化的 request_info 中读取 client_ip。"""
+    """优先读取当前 HTTP 来源上下文，兼容仅初始化 request_info 的入口。"""
     try:
-        from core.middleware import request_info
+        from core.middleware import client_ip_ctx, request_info
 
         current_info = request_info.get() or {}
-        client_ip = current_info.get("client_ip")
+        client_ip = client_ip_ctx.get() or current_info.get("client_ip")
         return str(client_ip).strip() if client_ip else default
     except Exception:
         return default
 
 
+def _parse_ip(value: str | None) -> str | None:
+    """Accept one IP literal, never a list, port, CIDR or IPv6 zone ID."""
+    if not isinstance(value, str) or not value or "%" in value:
+        return None
+    if any(ord(char) < 32 or ord(char) == 127 for char in value):
+        return None
+    try:
+        return str(ip_address(value.strip()))
+    except ValueError:
+        return None
+
+
 def _is_trusted_proxy(peer_host: str | None) -> bool:
     """检查直连上游节点是否位于代理转发白名单网段内。"""
     global _TRUSTED_PROXY_CACHE
-    if not peer_host or peer_host == "unknown":
+    peer_host = _parse_ip(peer_host)
+    if peer_host is None:
         return False
     raw_env = (os.getenv("TRUSTED_PROXIES") or "").strip()
     if _TRUSTED_PROXY_CACHE is None or _TRUSTED_PROXY_CACHE[0] != raw_env:
@@ -187,20 +202,32 @@ def _is_trusted_proxy(peer_host: str | None) -> bool:
 
 
 def extract_client_ip(headers: Any, fallback_host: str | None = None) -> str:
-    """统一提取客户端 IP（CF-Connecting-IP > X-Forwarded-For > X-Real-IP > fallback）。"""
-    if headers is not None and (fallback_host is None or _is_trusted_proxy(fallback_host)):
-        cf_ip = (headers.get("cf-connecting-ip") or "").strip()
+    """Resolve a source IP only through a known trusted peer.
+
+    CF-Connecting-IP additionally requires TRUST_CF_HEADERS. For XFF, walk from
+    right to left, skipping trusted proxies and stopping at the first untrusted
+    address. Invalid entries on the trusted side stop traversal, never letting
+    client-controlled text to their left become the source identity.
+    """
+    peer = _parse_ip(fallback_host)
+    if headers is None or not _is_trusted_proxy(peer):
+        return peer or "unknown"
+    if env_bool("TRUST_CF_HEADERS", False):
+        cf_ip = _parse_ip(headers.get("cf-connecting-ip"))
         if cf_ip:
             return cf_ip
-        forwarded_for = headers.get("x-forwarded-for")
-        if forwarded_for:
-            hops = [part.strip() for part in str(forwarded_for).split(",") if part.strip()]
+    forwarded_for = headers.get("x-forwarded-for")
+    if forwarded_for:
+        hops = [_parse_ip(part) for part in forwarded_for.split(",")]
+        for addr in reversed(hops):
+            if addr is None:
+                break
+            if not _is_trusted_proxy(addr):
+                return addr
+        else:
             if hops:
-                return hops[-1]
-        real_ip = (headers.get("x-real-ip") or "").strip()
-        if real_ip:
-            return real_ip
-    return fallback_host or "unknown"
+                return hops[0]
+    return _parse_ip(headers.get("x-real-ip")) or peer or "unknown"
 
 
 def is_global_ip_blocked(app: Any, client_ip: str | None) -> bool:

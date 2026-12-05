@@ -34,3 +34,6 @@ build-backend = "setuptools.build_meta"
 [tool.setuptools]
 py-modules = ["main", "db", "utils"]
 packages = ["core", "routes", "plugins"]
+
+[dependency-groups]
+dev = ["pytest-asyncio>=1.4.0"]
