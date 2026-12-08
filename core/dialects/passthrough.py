@@ -301,11 +301,31 @@ def apply_passthrough_modifications(
 
     # overrides 合并
     if modifications.get("overrides"):
-        _apply_overrides(new_payload, modifications["overrides"], request_model, original_model)
+        key_aliases = None
+        if dialect_id == "gemini":
+            key_aliases = _GEMINI_PASSTHROUGH_KEY_ALIASES
+            for alias, canonical in key_aliases.items():
+                if alias in new_payload:
+                    val = new_payload.pop(alias)
+                    if canonical not in new_payload:
+                        new_payload[canonical] = val
+                    elif isinstance(val, dict) and isinstance(new_payload[canonical], dict):
+                        merged = dict(val)
+                        merged.update(new_payload[canonical])
+                        new_payload[canonical] = merged
+        _apply_overrides(new_payload, modifications["overrides"], request_model, original_model, key_aliases=key_aliases)
 
     return new_payload
 
 
+_GEMINI_PASSTHROUGH_KEY_ALIASES = {
+    "generation_config": "generationConfig",
+    "generate_config": "generationConfig",
+    "safety_settings": "safetySettings",
+    "safety": "safetySettings",
+    "safty": "safetySettings",
+    "system_instruction": "systemInstruction",
+}
 
 
 def _apply_overrides(
@@ -313,52 +333,12 @@ def _apply_overrides(
     overrides: Dict[str, Any],
     request_model: str,
     original_model: str,
+    key_aliases: Optional[Dict[str, str]] = None,
 ) -> None:
     """复用 get_payload 中的 overrides 语义，对 native payload 做深度覆写"""
+    from core.request import apply_post_body_overrides
 
-    def _deep_merge(target: Any, override: Any) -> Any:
-        if isinstance(target, dict) and isinstance(override, dict):
-            for _k, _v in override.items():
-                if _k.startswith("+"):
-                    real_key = _k[1:]
-                    existing = target.get(real_key)
-                    if isinstance(existing, list) and isinstance(_v, list):
-                        existing.extend(_v)
-                    elif isinstance(_v, list):
-                        target[real_key] = list(_v)
-                    else:
-                        target[real_key] = _v
-                elif _v is None:
-                    target.pop(_k, None)
-                elif isinstance(_v, dict) and isinstance(target.get(_k), dict):
-                    _deep_merge(target[_k], _v)
-                else:
-                    target[_k] = _v
-        else:
-            return override
-        return target
-
-    # 全局 all / * 覆写
-    for global_key in ("all", "*"):
-        global_override = safe_get(overrides, global_key, default=None)
-        if isinstance(global_override, dict):
-            _deep_merge(payload, global_override)
-
-    # 模型别名和原始模型名覆写
-    for model_key in {request_model, original_model}:
-        model_override = safe_get(overrides, model_key, default=None)
-        if isinstance(model_override, dict):
-            _deep_merge(payload, model_override)
-
-    # 其余键作为顶层字段覆写（保持与旧逻辑兼容）
-    for key, value in overrides.items():
-        if key in ("all", "*", request_model, original_model):
-            continue
-        if "-" not in key and " " not in key:
-            if key in payload and isinstance(payload.get(key), dict) and isinstance(value, dict):
-                _deep_merge(payload[key], value)
-            else:
-                payload[key] = value
+    apply_post_body_overrides(payload, overrides, request_model, original_model, key_aliases=key_aliases)
 
 
 def parse_passthrough_usage(data: Any) -> Optional[Dict[str, int]]:

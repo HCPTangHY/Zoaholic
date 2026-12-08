@@ -89,6 +89,111 @@ def _prepend_system_prompt(request: RequestModel, system_prompt: str) -> Request
         return RequestModel(**request_dict)
 
 
+_VERTEX_PAYLOAD_KEY_ALIASES = {
+    "generationConfig": "generation_config",
+    "generate_config": "generation_config",
+    "safetySettings": "safety_settings",
+    "safety": "safety_settings",
+    "safty": "safety_settings",
+    "systemInstruction": "system_instruction",
+    "toolConfig": "tool_config",
+}
+
+_GEMINI_PAYLOAD_KEY_ALIASES = {
+    "generation_config": "generationConfig",
+    "generate_config": "generationConfig",
+    "safety_settings": "safetySettings",
+    "safety": "safetySettings",
+    "safty": "safetySettings",
+    "system_instruction": "systemInstruction",
+    "toolConfig": "tool_config",
+}
+
+
+def _normalize_override_keys(override: dict, key_aliases: dict[str, str] | None) -> dict:
+    """将覆写字典的顶层别名键归一化到目标渠道的规范键名，避免驼峰/下划线双键并存。"""
+    if not key_aliases:
+        return override
+    normalized = {}
+    for raw_key, value in override.items():
+        if raw_key.startswith("+"):
+            base_key = raw_key[1:]
+            canon_key = "+" + key_aliases.get(base_key, base_key)
+        else:
+            canon_key = key_aliases.get(raw_key, raw_key)
+        if canon_key in normalized and isinstance(normalized[canon_key], dict) and isinstance(value, dict):
+            merged = dict(normalized[canon_key])
+            merged.update(value)
+            normalized[canon_key] = merged
+        else:
+            normalized[canon_key] = value
+    return normalized
+
+
+def apply_post_body_overrides(
+    payload: dict,
+    overrides: dict,
+    request_model: str,
+    original_model: str,
+    key_aliases: dict[str, str] | None = None,
+) -> None:
+    """应用 post_body_parameter_overrides（支持 all/*、模型别名、原始模型名及顶层字段，深度合并）。"""
+    if not isinstance(overrides, dict) or not overrides:
+        return
+
+    def _deep_merge(target, override):
+        if isinstance(target, dict) and isinstance(override, dict):
+            for _k, _v in override.items():
+                # "+" 前缀表示追加而非覆写（仅对 list 生效）
+                if _k.startswith("+"):
+                    real_key = _k[1:]
+                    existing = target.get(real_key)
+                    if isinstance(existing, list) and isinstance(_v, list):
+                        existing.extend(_v)
+                    elif isinstance(_v, list):
+                        target[real_key] = list(_v)
+                    else:
+                        target[real_key] = _v
+                elif _v is None:
+                    target.pop(_k, None)
+                elif isinstance(_v, dict) and isinstance(target.get(_k), dict):
+                    _deep_merge(target[_k], _v)
+                else:
+                    target[_k] = _v
+        else:
+            return override
+
+    # 全局 all / * 覆写
+    for global_key in ("all", "*"):
+        global_override = safe_get(overrides, global_key, default=None)
+        if isinstance(global_override, dict):
+            _deep_merge(payload, _normalize_override_keys(global_override, key_aliases))
+
+    # 模型别名和原始模型名覆写
+    for model_key in {request_model, original_model}:
+        model_override = safe_get(overrides, model_key, default=None)
+        if isinstance(model_override, dict):
+            _deep_merge(payload, _normalize_override_keys(model_override, key_aliases))
+
+    # 其余键（无空格和短横线）作为顶层字段覆写，保持与旧逻辑兼容
+    flat_overrides = {}
+    for key, value in overrides.items():
+        if key in ("all", "*", request_model, original_model):
+            continue
+        if "-" not in key and " " not in key:
+            flat_overrides[key] = value
+    if flat_overrides:
+        _deep_merge(payload, _normalize_override_keys(flat_overrides, key_aliases))
+
+
+def _resolve_override_key_aliases(engine: str, channel) -> dict[str, str] | None:
+    if engine == "vertex-gemini":
+        return _VERTEX_PAYLOAD_KEY_ALIASES
+    if engine == "gemini" or getattr(channel, "type_name", None) == "gemini":
+        return _GEMINI_PAYLOAD_KEY_ALIASES
+    return None
+
+
 async def get_payload(request: RequestModel, engine, provider, api_key=None):
     """
     通过渠道注册中心获取请求适配器并构建 payload
@@ -124,51 +229,8 @@ async def get_payload(request: RequestModel, engine, provider, api_key=None):
         overrides = safe_get(provider, "preferences", "post_body_parameter_overrides", default={})
         model_dict = get_model_dict(provider)
         original_model = model_dict.get(request.model, request.model)
-
-        if isinstance(overrides, dict) and overrides:
-            def _deep_merge(target, override):
-                if isinstance(target, dict) and isinstance(override, dict):
-                    for _k, _v in override.items():
-                        # "+" 前缀表示追加而非覆写（仅对 list 生效）
-                        if _k.startswith("+"):
-                            real_key = _k[1:]
-                            existing = target.get(real_key)
-                            if isinstance(existing, list) and isinstance(_v, list):
-                                existing.extend(_v)
-                            elif isinstance(_v, list):
-                                target[real_key] = list(_v)
-                            else:
-                                target[real_key] = _v
-                        elif _v is None:
-                            target.pop(_k, None)
-                        elif isinstance(_v, dict) and isinstance(target.get(_k), dict):
-                            _deep_merge(target[_k], _v)
-                        else:
-                            target[_k] = _v
-                else:
-                    return override
-
-            # 全局 all / * 覆写
-            for global_key in ("all", "*"):
-                global_override = safe_get(overrides, global_key, default=None)
-                if isinstance(global_override, dict):
-                    _deep_merge(payload, global_override)
-
-            # 模型别名和原始模型名覆写
-            for model_key in {request.model, original_model}:
-                model_override = safe_get(overrides, model_key, default=None)
-                if isinstance(model_override, dict):
-                    _deep_merge(payload, model_override)
-
-            # 其余键（无空格和短横线）作为顶层字段覆写，保持与旧逻辑兼容
-            for key, value in overrides.items():
-                if key in ("all", "*", request.model, original_model):
-                    continue
-                if "-" not in key and " " not in key:
-                    if key in payload and isinstance(payload[key], dict) and isinstance(value, dict):
-                        _deep_merge(payload[key], value)
-                    else:
-                        payload[key] = value
+        key_aliases = _resolve_override_key_aliases(engine, channel)
+        apply_post_body_overrides(payload, overrides, request.model, original_model, key_aliases=key_aliases)
 
         # 获取该渠道启用的插件列表
         enabled_plugins = safe_get(provider, "preferences", "enabled_plugins", default=None)
