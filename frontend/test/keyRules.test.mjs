@@ -27,8 +27,9 @@ execFileSync('npx', [
 ], { cwd: frontendRoot, stdio: 'pipe' });
 
 const helpers = await import(pathToFileURL(path.join(tempDir, 'lib/keyRules.js')).href);
-const { sanitizeKeyRulesForSave, setKeyRuleRetryMode } = helpers;
+const { moveKeyRule, sanitizeKeyRulesForSave, setKeyRuleRetryMode } = helpers;
 
+assert.equal(typeof moveKeyRule, 'function', '应该导出 Key Rules 排序 helper');
 assert.equal(typeof sanitizeKeyRulesForSave, 'function', '应该导出 Key Rules 保存清理 helper');
 assert.equal(typeof setKeyRuleRetryMode, 'function', '应该导出 retry 三态更新 helper');
 
@@ -46,6 +47,13 @@ assert.deepEqual(sanitized, [
 assert.deepEqual(setKeyRuleRetryMode({ match: 'default', duration: 3, retry: true }, 'default'), { match: 'default', duration: 3 });
 assert.deepEqual(setKeyRuleRetryMode({ match: 'default', duration: 3 }, 'force'), { match: 'default', duration: 3, retry: true });
 assert.deepEqual(setKeyRuleRetryMode({ match: 'default', duration: 3 }, 'disable'), { match: 'default', duration: 3, retry: false });
+
+const orderInput = [{ id: 'a' }, { id: 'b' }, { id: 'c' }];
+assert.deepEqual(moveKeyRule(orderInput, 2, 0), [{ id: 'c' }, { id: 'a' }, { id: 'b' }]);
+assert.deepEqual(moveKeyRule(orderInput, 0, 1), [{ id: 'b' }, { id: 'a' }, { id: 'c' }]);
+assert.deepEqual(moveKeyRule(orderInput, 0, -1), orderInput);
+assert.deepEqual(moveKeyRule(orderInput, 2, 3), orderInput);
+assert.deepEqual(orderInput, [{ id: 'a' }, { id: 'b' }, { id: 'c' }], '排序不应原地修改原数组');
 
 console.log('key rules serialization passed');
 // 修改原因：当前部署环境的 Node 18 在部分 ESM 脚本自然结束后会触发 Aborted。

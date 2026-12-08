@@ -2,7 +2,7 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import {
   Smartphone, SlidersHorizontal, Puzzle, PackageCheck,
-  CheckCircle2, ShieldCheck, Plus, X, Power
+  CheckCircle2, ShieldCheck, Plus, X, Power, ChevronUp, ChevronDown, GripVertical
 } from 'lucide-react';
 import { ProviderLogo } from '../../../components/ProviderLogos';
 import { buildEnabledPluginValue as buildPluginEntryValue, parseEnabledPluginValue, type EnabledPluginValue } from '../../../lib/pluginEntries';
@@ -13,6 +13,7 @@ import {
   formatKeyRuleKeywordsInput,
   formatKeyRuleStatusInput,
   getKeyRuleRetryMode,
+  moveKeyRule,
   parseKeyRuleKeywordsInput,
   parseKeyRuleStatusInput,
   setKeyRuleRetryMode,
@@ -278,6 +279,8 @@ function cloneRules(rules: any[]) {
 function KeyRulesPanel({ rules, onKeyRulesChange }: { rules: any[]; onKeyRulesChange?: (rules: any[]) => void }) {
   const safeRules = Array.isArray(rules) ? rules : [];
   const applyRules = (nextRules: any[]) => onKeyRulesChange?.(nextRules);
+  const [dragIndex, setDragIndex] = useState<number | null>(null);
+  const [dragOverIndex, setDragOverIndex] = useState<number | null>(null);
 
   return (
     <div>
@@ -311,16 +314,78 @@ function KeyRulesPanel({ rules, onKeyRulesChange }: { rules: any[]; onKeyRulesCh
           const updateRule = (p: any) => replaceRule({ ...safeRules[idx], ...p });
           const clearField = (f: 'remap' | 'retry') => { const r = { ...safeRules[idx] }; delete r[f]; replaceRule(r); };
           const removeRule = () => applyRules(safeRules.filter((_: any, i: number) => i !== idx));
+          const moveRule = (targetIdx: number) => applyRules(moveKeyRule(safeRules, idx, targetIdx));
           const mt = rule.match === 'default' ? 'default' : rule.match?.keyword ? 'keyword' : 'status';
           const retryMode = getKeyRuleRetryMode(rule);
           const durationMode = rule.duration === -1 ? '-1' : Number(rule.duration) > 0 ? 'cd' : '0';
           const controlClass = 'h-6 bg-background border border-border rounded px-1 py-0 text-[11px] leading-none text-foreground';
           const inputClass = `${controlClass} font-mono`;
           const retryOptions: [KeyRuleRetryMode, string, string][] = [['default', '自动', '沿用内置重试逻辑'], ['force', '换Key', '强制用其他Key重试'], ['disable', '报错', '跳过重试直接返回']];
+          const isDragging = dragIndex === idx;
+          const isDropTarget = dragOverIndex === idx && dragIndex !== null && dragIndex !== idx;
           return (
-            <div key={idx} className="border-b border-border py-1 text-[11px]">
+            <div
+              key={idx}
+              draggable
+              onDragStart={e => {
+                if ((e.target as HTMLElement)?.closest('input, select, button')) {
+                  e.preventDefault();
+                  return;
+                }
+                setDragIndex(idx);
+                e.dataTransfer.effectAllowed = 'move';
+                e.dataTransfer.setData('text/plain', String(idx));
+              }}
+              onDragOver={e => {
+                if (dragIndex === null) return;
+                e.preventDefault();
+                e.dataTransfer.dropEffect = 'move';
+                if (dragOverIndex !== idx) setDragOverIndex(idx);
+              }}
+              onDragLeave={() => {
+                if (dragOverIndex === idx) setDragOverIndex(null);
+              }}
+              onDrop={e => {
+                e.preventDefault();
+                if (dragIndex !== null && dragIndex !== idx) {
+                  applyRules(moveKeyRule(safeRules, dragIndex, idx));
+                }
+                setDragIndex(null);
+                setDragOverIndex(null);
+              }}
+              onDragEnd={() => {
+                setDragIndex(null);
+                setDragOverIndex(null);
+              }}
+              className={`border-b border-border py-1 text-[11px] transition-colors ${isDragging ? 'opacity-40' : ''} ${isDropTarget ? 'border-t-2 border-t-primary bg-primary/5' : ''}`}
+            >
               <div className="flex flex-col gap-1 sm:flex-row sm:items-center sm:gap-1 sm:flex-nowrap">
                 <div className="flex min-w-0 items-center gap-1 sm:shrink-0">
+                  <span className="hidden sm:inline-flex items-center text-muted-foreground/60 hover:text-foreground cursor-grab active:cursor-grabbing" title="拖拽调整顺序">
+                    <GripVertical className="h-3.5 w-3.5" />
+                  </span>
+                  <div className="inline-flex items-center gap-0.5 shrink-0">
+                    <button
+                      type="button"
+                      disabled={idx === 0}
+                      onClick={() => moveRule(idx - 1)}
+                      className="inline-flex h-6 w-5 items-center justify-center rounded border border-border bg-background text-muted-foreground hover:text-foreground disabled:opacity-30 disabled:cursor-not-allowed"
+                      title="上移"
+                      aria-label="上移"
+                    >
+                      <ChevronUp className="h-3 w-3" />
+                    </button>
+                    <button
+                      type="button"
+                      disabled={idx === safeRules.length - 1}
+                      onClick={() => moveRule(idx + 1)}
+                      className="inline-flex h-6 w-5 items-center justify-center rounded border border-border bg-background text-muted-foreground hover:text-foreground disabled:opacity-30 disabled:cursor-not-allowed"
+                      title="下移"
+                      aria-label="下移"
+                    >
+                      <ChevronDown className="h-3 w-3" />
+                    </button>
+                  </div>
                   <select value={mt} onChange={e => { const v = e.target.value; if (v === 'default') updateRule({ match: 'default' }); else if (v === 'status') updateRule({ match: { status: [429] } }); else updateRule({ match: { keyword: [''] } }); }} className={`${controlClass} w-[64px] sm:w-[66px]`}>
                     <option value="status">状态码</option>
                     <option value="keyword">关键词</option>

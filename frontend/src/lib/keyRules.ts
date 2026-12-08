@@ -98,6 +98,22 @@ export function sanitizeKeyRuleForSave(rule: KeyRuleConfig): KeyRuleConfig {
   return next;
 }
 
+export function moveKeyRule<T>(rules: readonly T[], fromIndex: number, toIndex: number): T[] {
+  if (
+    fromIndex < 0 ||
+    fromIndex >= rules.length ||
+    toIndex < 0 ||
+    toIndex >= rules.length ||
+    fromIndex === toIndex
+  ) {
+    return [...rules];
+  }
+  const next = [...rules];
+  const [moved] = next.splice(fromIndex, 1);
+  next.splice(toIndex, 0, moved);
+  return next;
+}
+
 export function sanitizeKeyRulesForSave(rules: unknown): KeyRuleConfig[] {
   // 修改原因：渠道保存和测试预览都应使用同一套 key_rules 清理规则。
   // 修改方式：非数组回退为空数组，数组项只处理对象规则。
