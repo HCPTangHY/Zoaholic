@@ -308,7 +308,7 @@ function KeyRulesPanel({ rules, onKeyRulesChange }: { rules: any[]; onKeyRulesCh
         按顺序匹配，首条命中生效。Key 处理：冷却=暂时停用，永久禁用=需手动恢复。重试：自动=沿用内置逻辑(4xx不重试，5xx/429重试)，换Key=强制用其他Key重试，报错=跳过重试直接返回客户端。
       </p>
 
-      <div className="space-y-1">
+      <div className="space-y-1.5">
         {safeRules.map((rule: any, idx: number) => {
           const replaceRule = (r: any) => { const n = [...safeRules]; n[idx] = r; applyRules(n); };
           const updateRule = (p: any) => replaceRule({ ...safeRules[idx], ...p });
@@ -318,7 +318,7 @@ function KeyRulesPanel({ rules, onKeyRulesChange }: { rules: any[]; onKeyRulesCh
           const mt = rule.match === 'default' ? 'default' : rule.match?.keyword ? 'keyword' : 'status';
           const retryMode = getKeyRuleRetryMode(rule);
           const durationMode = rule.duration === -1 ? '-1' : Number(rule.duration) > 0 ? 'cd' : '0';
-          const controlClass = 'h-6 bg-background border border-border rounded px-1 py-0 text-[11px] leading-none text-foreground';
+          const controlClass = 'h-7 bg-background border border-border rounded px-1.5 py-0 text-xs leading-none text-foreground';
           const inputClass = `${controlClass} font-mono`;
           const retryOptions: [KeyRuleRetryMode, string, string][] = [['default', '自动', '沿用内置重试逻辑'], ['force', '换Key', '强制用其他Key重试'], ['disable', '报错', '跳过重试直接返回']];
           const isDragging = dragIndex === idx;
@@ -357,60 +357,80 @@ function KeyRulesPanel({ rules, onKeyRulesChange }: { rules: any[]; onKeyRulesCh
                 setDragIndex(null);
                 setDragOverIndex(null);
               }}
-              className={`border-b border-border py-1 text-[11px] transition-colors ${isDragging ? 'opacity-40' : ''} ${isDropTarget ? 'border-t-2 border-t-primary bg-primary/5' : ''}`}
+              className={`rounded-lg border border-border bg-background/70 px-2.5 py-2 space-y-1.5 transition-colors ${isDragging ? 'opacity-40' : ''} ${isDropTarget ? 'border-t-2 border-t-primary bg-primary/5' : ''}`}
             >
-              <div className="flex flex-col gap-1 sm:flex-row sm:items-center sm:gap-1 sm:flex-nowrap">
-                <div className="flex min-w-0 items-center gap-1 sm:shrink-0">
-                  <span className="hidden sm:inline-flex items-center text-muted-foreground/60 hover:text-foreground cursor-grab active:cursor-grabbing" title="拖拽调整顺序">
-                    <GripVertical className="h-3.5 w-3.5" />
+              {/* 第 1 行：顺序标识 + 匹配条件 + 排序与删除操作 */}
+              <div className="flex items-center gap-1.5 min-w-0">
+                <span className="hidden sm:inline-flex items-center text-muted-foreground/60 hover:text-foreground cursor-grab active:cursor-grabbing shrink-0" title="拖拽调整顺序">
+                  <GripVertical className="h-3.5 w-3.5" />
+                </span>
+                <span className="text-[10px] font-mono text-muted-foreground w-4 text-center shrink-0">
+                  {idx + 1}
+                </span>
+                <select value={mt} onChange={e => { const v = e.target.value; if (v === 'default') updateRule({ match: 'default' }); else if (v === 'status') updateRule({ match: { status: [429] } }); else updateRule({ match: { keyword: [''] } }); }} className={`${controlClass} w-[74px] shrink-0`}>
+                  <option value="status">状态码</option>
+                  <option value="keyword">关键词</option>
+                  <option value="default">default</option>
+                </select>
+                {mt === 'status' && <DeferredInput inputMode="numeric" value={formatKeyRuleStatusInput(rule.match?.status)} onCommit={v => updateRule({ match: { status: parseKeyRuleStatusInput(v) } })} placeholder="429, 503" className={`${inputClass} flex-1 min-w-[72px]`} />}
+                {mt === 'keyword' && <DeferredInput value={formatKeyRuleKeywordsInput(rule.match?.keyword)} onCommit={v => updateRule({ match: { keyword: parseKeyRuleKeywordsInput(v) } })} placeholder="quota, rate limit" className={`${inputClass} flex-1 min-w-[100px]`} />}
+                {mt === 'default' && <span className="flex-1 text-[11px] text-muted-foreground truncate">匹配其余所有未命中错误</span>}
+                <div className="inline-flex items-center gap-1 shrink-0 ml-auto">
+                  <button
+                    type="button"
+                    disabled={idx === 0}
+                    onClick={() => moveRule(idx - 1)}
+                    className="inline-flex h-6 w-6 items-center justify-center rounded border border-border bg-background text-muted-foreground hover:text-foreground disabled:opacity-30 disabled:cursor-not-allowed"
+                    title="上移"
+                    aria-label="上移"
+                  >
+                    <ChevronUp className="h-3.5 w-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    disabled={idx === safeRules.length - 1}
+                    onClick={() => moveRule(idx + 1)}
+                    className="inline-flex h-6 w-6 items-center justify-center rounded border border-border bg-background text-muted-foreground hover:text-foreground disabled:opacity-30 disabled:cursor-not-allowed"
+                    title="下移"
+                    aria-label="下移"
+                  >
+                    <ChevronDown className="h-3.5 w-3.5" />
+                  </button>
+                  <button type="button" onClick={removeRule} className="inline-flex h-6 w-6 items-center justify-center rounded text-red-500/70 hover:bg-red-500/10 hover:text-red-500" title="删除" aria-label="删除">
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              </div>
+
+              {/* 第 2 行：Key 冷却 + 重试控制 + 错误码映射 */}
+              <div className="flex flex-wrap items-center gap-1.5 sm:pl-6">
+                <select value={durationMode} onChange={e => { const v = e.target.value; if (v === '-1') updateRule({ duration: -1 }); else if (v === '0') updateRule({ duration: 0 }); else updateRule({ duration: Number(rule.duration) > 0 ? Number(rule.duration) : 60 }); }} className={`${controlClass} w-[80px] shrink-0`}>
+                  <option value="cd">冷却</option>
+                  <option value="-1">永久禁用</option>
+                  <option value="0">不处理</option>
+                </select>
+                {Number(rule.duration) > 0 && (
+                  <span className="inline-flex items-center gap-1 shrink-0">
+                    <input type="number" min={1} value={rule.duration} onChange={e => updateRule({ duration: Math.max(1, parseInt(e.target.value, 10) || 1) })} className={`${inputClass} w-[68px]`} />
+                    <span className="text-[11px] text-muted-foreground">秒</span>
                   </span>
-                  <div className="inline-flex items-center gap-0.5 shrink-0">
-                    <button
-                      type="button"
-                      disabled={idx === 0}
-                      onClick={() => moveRule(idx - 1)}
-                      className="inline-flex h-6 w-5 items-center justify-center rounded border border-border bg-background text-muted-foreground hover:text-foreground disabled:opacity-30 disabled:cursor-not-allowed"
-                      title="上移"
-                      aria-label="上移"
-                    >
-                      <ChevronUp className="h-3 w-3" />
-                    </button>
-                    <button
-                      type="button"
-                      disabled={idx === safeRules.length - 1}
-                      onClick={() => moveRule(idx + 1)}
-                      className="inline-flex h-6 w-5 items-center justify-center rounded border border-border bg-background text-muted-foreground hover:text-foreground disabled:opacity-30 disabled:cursor-not-allowed"
-                      title="下移"
-                      aria-label="下移"
-                    >
-                      <ChevronDown className="h-3 w-3" />
-                    </button>
-                  </div>
-                  <select value={mt} onChange={e => { const v = e.target.value; if (v === 'default') updateRule({ match: 'default' }); else if (v === 'status') updateRule({ match: { status: [429] } }); else updateRule({ match: { keyword: [''] } }); }} className={`${controlClass} w-[64px] sm:w-[66px]`}>
-                    <option value="status">状态码</option>
-                    <option value="keyword">关键词</option>
-                    <option value="default">default</option>
-                  </select>
-                  {mt === 'status' && <DeferredInput inputMode="numeric" value={formatKeyRuleStatusInput(rule.match?.status)} onCommit={v => updateRule({ match: { status: parseKeyRuleStatusInput(v) } })} placeholder="429" className={`${inputClass} w-[68px]`} />}
-                  {mt === 'keyword' && <DeferredInput value={formatKeyRuleKeywordsInput(rule.match?.keyword)} onCommit={v => updateRule({ match: { keyword: parseKeyRuleKeywordsInput(v) } })} placeholder="quota, rate limit" className={`${inputClass} w-[110px] sm:w-[118px]`} />}
-                  <button type="button" onClick={removeRule} className="ml-auto inline-flex h-6 w-6 items-center justify-center text-red-500/60 hover:text-red-500 sm:hidden" title="删除"><X className="h-3 w-3" /></button>
+                )}
+                <div className="inline-flex h-7 overflow-hidden rounded border border-border shrink-0" title="重试控制">
+                  {retryOptions.map(([v, l, tip]) => (
+                    <button key={v} type="button" title={tip} onClick={() => replaceRule(setKeyRuleRetryMode(rule, v))} className={`px-2 text-[11px] leading-none whitespace-nowrap transition-colors ${retryMode === v ? v === 'force' ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 font-semibold' : v === 'disable' ? 'bg-red-500/15 text-red-600 dark:text-red-400 font-semibold' : 'bg-muted text-muted-foreground font-semibold' : 'text-muted-foreground hover:bg-muted/50 hover:text-foreground'}`}>{l}</button>
+                  ))}
                 </div>
-                <span className="hidden h-5 w-px bg-border sm:block" aria-hidden="true" />
-                <div className="flex min-w-0 flex-wrap items-center gap-1 sm:flex-1 sm:flex-nowrap">
-                  <select value={durationMode} onChange={e => { const v = e.target.value; if (v === '-1') updateRule({ duration: -1 }); else if (v === '0') updateRule({ duration: 0 }); else updateRule({ duration: Number(rule.duration) > 0 ? Number(rule.duration) : 60 }); }} className={`${controlClass} w-[72px]`}>
-                    <option value="cd">冷却</option>
-                    <option value="-1">永久禁用</option>
-                    <option value="0">不处理</option>
-                  </select>
-                  {Number(rule.duration) > 0 && <><input type="number" min={1} value={rule.duration} onChange={e => updateRule({ duration: Math.max(1, parseInt(e.target.value, 10) || 1) })} className={`${inputClass} w-[46px]`} /><span className="text-[10px] text-muted-foreground">s</span></>}
-                  <div className="inline-flex h-6 overflow-hidden rounded border border-border" title="重试控制">
-                    {retryOptions.map(([v, l, tip]) => (
-                      <button key={v} type="button" title={tip} onClick={() => replaceRule(setKeyRuleRetryMode(rule, v))} className={`px-1.5 text-[10px] leading-none transition-colors ${retryMode === v ? v === 'force' ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 font-semibold' : v === 'disable' ? 'bg-red-500/15 text-red-600 dark:text-red-400 font-semibold' : 'bg-muted text-muted-foreground font-semibold' : 'text-muted-foreground hover:bg-muted/50 hover:text-foreground'}`}>{l}</button>
-                    ))}
-                  </div>
-                  {rule.remap != null ? (<span className="inline-flex h-6 items-center gap-0.5"><span className="text-[10px] text-muted-foreground">↔</span><input type="number" min={100} max={599} value={rule.remap} onChange={e => { const raw = e.target.value.trim(); if (!raw) clearField('remap'); else updateRule({ remap: raw }); }} placeholder="码" title="错误码映射" className={`${inputClass} w-[42px]`} /><button type="button" onClick={() => clearField('remap')} className="inline-flex h-6 w-4 items-center justify-center text-[10px] text-muted-foreground hover:text-foreground" title="移除映射">×</button></span>) : (<button type="button" onClick={() => updateRule({ remap: '' })} className="inline-flex h-6 w-6 items-center justify-center rounded border border-transparent text-[11px] text-muted-foreground hover:border-border hover:text-foreground" title="添加错误码映射">↔</button>)}
-                </div>
-                <button type="button" onClick={removeRule} className="ml-auto hidden h-6 w-6 shrink-0 items-center justify-center text-red-500/60 hover:text-red-500 sm:inline-flex" title="删除"><X className="h-3 w-3" /></button>
+                {rule.remap != null ? (
+                  <span className="inline-flex h-7 items-center gap-1 shrink-0">
+                    <span className="text-[11px] text-muted-foreground">映射</span>
+                    <input type="number" min={100} max={599} value={rule.remap} onChange={e => { const raw = e.target.value.trim(); if (!raw) clearField('remap'); else updateRule({ remap: raw }); }} placeholder="状态码" title="错误码映射" className={`${inputClass} w-[56px]`} />
+                    <button type="button" onClick={() => clearField('remap')} className="inline-flex h-6 w-5 items-center justify-center rounded text-xs text-muted-foreground hover:bg-muted hover:text-foreground" title="移除映射">×</button>
+                  </span>
+                ) : (
+                  <button type="button" onClick={() => updateRule({ remap: '' })} className="inline-flex h-7 items-center gap-1 rounded border border-dashed border-border px-2 text-[11px] text-muted-foreground hover:border-foreground/40 hover:text-foreground whitespace-nowrap shrink-0" title="添加错误码映射">
+                    ↔ 状态码映射
+                  </button>
+                )}
               </div>
             </div>
           );
