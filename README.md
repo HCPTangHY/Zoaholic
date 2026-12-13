@@ -73,20 +73,21 @@ docker run --rm -p 8000:8000 \
   ghcr.io/hcptanghy/zoaholic:latest
 ```
 
-如果你使用仓库中的 `docker-compose.yml`，容器默认以非 root 用户（`10001:10001`）和只读根文件系统运行，将配置保存到数据库（`CONFIG_STORAGE=db`），并挂载 `./data` 与 `./plugins`。首次启动前请先在宿主机创建可写目录并赋予对应属主权限：
+如果你使用仓库中的 `docker-compose.yml`，容器默认以非 root 用户（`10001:10001`）和只读根文件系统运行，使用文件配置模式（`CONFIG_STORAGE=file`）并将配置写入 `./data/api.yaml`、SQLite 数据写入 `./data/stats.db`。首次启动前只需创建并授权 `./data` 与 `./plugins` 目录，无需提前手工创建 `api.yaml`：
 
 ```bash
 mkdir -p data plugins && chown -R 10001:10001 data plugins
 docker compose up -d --build
 ```
 
-如果你坚持使用文件模式，请挂载目录并通过 `API_YAML_PATH` 指向目录内的文件，或提前创建属主为 `10001:10001` 的 `api.yaml` 后再挂载。
+打开 `http://localhost:8001/setup` 完成管理员账号初始化后，系统会自动生成 `./data/api.yaml` 并立即可用（无需重启）。如需迁移旧配置，将旧的 `api.yaml` 复制到 `./data/api.yaml`（确保包含 `api_keys`）并重启容器即可；重新初始化覆盖已有文件时，旧文件会自动备份到 `./data/config_backups/`。
 
 ### 3）首次初始化
 
 打开浏览器：
 
-- `http://localhost:8000/setup`
+- 直接运行或 `docker run`：`http://localhost:8000/setup`
+- 使用 `docker-compose.yml`：`http://localhost:8001/setup`
 
 按页面提示设置 **管理员用户名/密码**。初始化完成后进入 `/login`，用账号密码登录。
 

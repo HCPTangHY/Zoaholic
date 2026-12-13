@@ -6,6 +6,9 @@ interface SetupStatus {
   has_config: boolean;
   has_admin_user: boolean;
   database_enabled?: boolean;
+  requires_admin_key?: boolean;
+  requires_existing_password?: boolean;
+  blocked_reason?: string;
 }
 
 export default function Setup() {
@@ -20,9 +23,11 @@ export default function Setup() {
   const [existingAdminKey, setExistingAdminKey] = useState('');
 
   const navigate = useNavigate();
-  const requiresAdminKey = Boolean(status?.has_config);
-  const requiresExistingPassword = Boolean(status?.has_admin_user && !status.has_config);
+  const requiresAdminKey = Boolean(status?.requires_admin_key ?? (status?.has_config && !status?.has_admin_user));
+  const requiresExistingPassword = Boolean(status?.requires_existing_password ?? status?.has_admin_user);
   const databaseDisabled = status?.database_enabled === false;
+
+  const blockedReason = status?.blocked_reason || '';
 
   useEffect(() => {
     let active = true;
@@ -51,7 +56,7 @@ export default function Setup() {
 
   const handleSubmit = async (e: import('react').FormEvent) => {
     e.preventDefault();
-    if (!lifecycle.active || lifecycle.submitting || loading || checking || !status?.needs_setup || databaseDisabled) return;
+    if (!lifecycle.active || lifecycle.submitting || loading || checking || !status?.needs_setup || databaseDisabled || blockedReason) return;
     setError('');
 
     if (!username.trim()) {
@@ -136,7 +141,17 @@ export default function Setup() {
         </div>
 
         <form onSubmit={handleSubmit} className="bg-card border border-border p-6 sm:p-8 rounded-2xl shadow-sm">
-          <fieldset disabled={loading || !status || databaseDisabled} className="space-y-4 disabled:opacity-50">
+          {blockedReason && (
+            <p role="alert" className="mb-4 rounded-xl border border-amber-500/30 bg-amber-500/10 p-4 text-sm leading-relaxed text-amber-700 dark:text-amber-300">
+              {blockedReason}
+            </p>
+          )}
+          <fieldset disabled={loading || !status || databaseDisabled || Boolean(blockedReason)} className="space-y-4 disabled:opacity-50">
+            {status?.has_config && requiresExistingPassword && !blockedReason && (
+              <p className="rounded-xl border border-amber-500/20 bg-amber-500/10 p-4 text-sm leading-relaxed text-amber-700 dark:text-amber-300">
+                检测到已有配置文件。验证原管理员账号密码后，初始化会重建配置文件，旧文件会先自动备份到 data/config_backups/，渠道等旧配置可随后自行复制迁移。
+              </p>
+            )}
             {requiresAdminKey && (
               <div>
                 <label htmlFor="setup-admin-key" className="text-sm font-medium text-foreground mb-2 block">现有管理员 API Key</label>
@@ -207,7 +222,7 @@ export default function Setup() {
 
             <button
               type="submit"
-              disabled={loading || !status || databaseDisabled}
+              disabled={loading || !status || databaseDisabled || Boolean(blockedReason)}
               className="w-full bg-primary hover:bg-primary/90 text-primary-foreground text-sm font-semibold py-3 rounded-lg transition-all duration-150 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary mt-6 disabled:opacity-50 disabled:pointer-events-none"
             >
               {loading ? '正在初始化...' : '初始化并进入控制台'}
@@ -216,7 +231,7 @@ export default function Setup() {
         </form>
 
         <div className="text-xs text-muted-foreground mt-4 leading-relaxed">
-          环境变量或 api.yaml 可以提供初始配置，但不能代替管理员账号初始化。恢复 Key 仅用于此次请求，不保存到浏览器存储。
+          初始化会重新写出配置文件（默认 data/api.yaml），旧文件在覆盖前自动备份到 data/config_backups/。已有管理员需要验证原账号密码，已有配置但无管理员时需要配置中显式 role: admin 的 Key。恢复 Key 仅用于此次请求，不保存到浏览器存储。
         </div>
       </div>
     </div>

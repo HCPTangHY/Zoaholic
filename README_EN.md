@@ -84,11 +84,21 @@ docker run --rm -p 8000:8000 \
   ghcr.io/hcptanghy/zoaholic:latest
 ```
 
+With the repository's `docker-compose.yml`, the container runs as non-root (`10001:10001`) with a read-only root filesystem, stores configuration in `./data/api.yaml` (`CONFIG_STORAGE=file`), and stores admin/stats data in `./data/stats.db`. You do not need to pre-create an empty `api.yaml`:
+
+```bash
+mkdir -p data plugins && chown -R 10001:10001 data plugins
+docker compose up -d --build
+```
+
+Open `http://localhost:8001/setup` to finish initialization; `api.yaml` is created automatically and takes effect without a restart. To migrate an existing config, copy your `api.yaml` (with `api_keys`) to `./data/api.yaml` and restart. When initialization rebuilds an existing `api.yaml`, the previous file is backed up to `./data/config_backups/` first.
+
 ### 3) First-time initialization
 
 Open:
 
-- `http://localhost:8000/setup`
+- Direct run / `docker run`: `http://localhost:8000/setup`
+- With `docker-compose.yml`: `http://localhost:8001/setup`
 
 Follow the wizard to set **admin username/password**.
 After initialization, go to `/login` and sign in.

@@ -123,16 +123,14 @@ test('unmounted status checks cannot navigate or open the form', async () => {
 });
 
 test('existing configuration requires a recovery key', async () => {
-  for (const state of [{has_config: true}, {has_config: true, has_admin_user: true}]) {
-    const app = await load({...fresh, ...state});
-    const tree = app.view();
-    assert.ok(keyInput(tree));
-    assert.equal(keyInput(tree).props.type, 'password');
-    fillPasswords(tree);
-    await submit(app.view());
-    assert.equal(app.requests.length, 1, 'Missing existing key must not reach setup/init');
-    assert.deepEqual(app.navigations, []);
-  }
+  const app = await load({...fresh, has_config: true});
+  const tree = app.view();
+  assert.ok(keyInput(tree));
+  assert.equal(keyInput(tree).props.type, 'password');
+  fillPasswords(tree);
+  await submit(app.view());
+  assert.equal(app.requests.length, 1, 'Missing existing key must not reach setup/init');
+  assert.deepEqual(app.navigations, []);
 });
 
 test('recovery key is sent only as Authorization and cleared after success', async () => {
@@ -161,6 +159,27 @@ test('an existing account with missing config uses the original account password
   assert.equal(init.headers.Authorization, undefined);
   assert.equal(JSON.parse(init.body).password, 'test-password-only');
   assert.deepEqual(app.writes, []);
+});
+
+test('existing administrator re-initialization verifies the password instead of a recovery key', async () => {
+  const app = await load({...fresh, has_config: true, has_admin_user: true, requires_existing_password: true, requires_admin_key: false});
+  assert.equal(keyInput(app.view()), undefined);
+  fillPasswords(app.view());
+  await submit(app.view());
+  const [, init] = app.requests[1];
+  assert.equal(init.headers.Authorization, undefined);
+  assert.equal(JSON.parse(init.body).password, 'test-password-only');
+});
+
+test('blocked configuration state disables the form and never posts', async () => {
+  const app = await load({...fresh, has_config: true, blocked_reason: 'move the old configuration away first'});
+  const tree = app.view();
+  assert.equal(elements(tree, node => node.type === 'fieldset')[0].props.disabled, true);
+  assert.equal(button(tree).props.disabled, true);
+  fillPasswords(tree);
+  await submit(tree);
+  assert.equal(app.requests.length, 1);
+  assert.deepEqual(app.navigations, []);
 });
 
 test('fresh setup submits without a recovery Authorization header', async () => {

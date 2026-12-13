@@ -14,15 +14,17 @@ services:
     ports:
       - 8001:8000
     # 宿主机挂载目录需确保 uid/gid 10001 可写：mkdir -p data plugins && chown -R 10001:10001 data plugins
-    # 若改用 CONFIG_STORAGE=file，请同时挂载已创建的配置文件（touch api.yaml && chown 10001:10001 api.yaml）：
+    # 配置文件默认存放在 ./data/api.yaml（容器内 /home/data/api.yaml），无需提前创建空文件，初始化向导会自动生成。
     volumes:
       - ./data:/home/data
       - ./plugins:/home/plugins
-      # - ./api.yaml:/home/api.yaml
     environment:
       - TZ=Asia/Shanghai
       - DB_TYPE=sqlite
       - DB_PATH=/home/data/stats.db
-      - CONFIG_STORAGE=db
+      - DATA_DIR=/home/data
+      - API_YAML_PATH=/home/data/api.yaml
+      - CONFIG_STORAGE=file
+      # - CONFIG_STORAGE=db  # 可选：改由数据库保存配置
       # - DATABASE_URL=postgresql://user:pass@host:5432/dbname
       # - CONFIG_URL=http://file_url/api.yaml  # 可选：远程配置

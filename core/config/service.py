@@ -12,6 +12,8 @@ from core.ip_blacklist import normalize_ip_blacklist
 from core.log_config import logger
 from core.utils import ThreadSafeCircularList, get_model_dict, provider_api_circular_list, safe_get
 
+from . import file_store as config_file
+from .codec import yaml
 from .file_store import save_api_yaml
 from .db_store import save_config_to_db
 
@@ -132,7 +134,19 @@ def _expand_sub_channels(providers: list) -> list:
     return expanded
 
 
-async def update_config(config_data, use_config_url=False, skip_model_fetch=False, save_to_file=True, save_to_db: bool = False, changed_providers=None):
+async def update_config(
+    config_data,
+    use_config_url=False,
+    skip_model_fetch=False,
+    save_to_file=True,
+    save_to_db: bool = False,
+    changed_providers=None,
+    *,
+    allow_mass_shrink: bool = False,
+    backup_existing: bool = False,
+    strict_persistence: bool = False,
+    persistence_meta: dict | None = None,
+):
     # 修改原因：IP 黑名单支持精确 IP 和 CIDR，必须在启动和热更新时统一规范并校验。
     # 修改方式：顶层 ip_blacklist 规范为字符串数组，非法条目直接抛出 ValueError 阻止保存。
     # 目的：避免请求期才发现格式错误，并为运行时预解析缓存提供稳定输入。
@@ -406,13 +420,36 @@ async def update_config(config_data, use_config_url=False, skip_model_fetch=Fals
 
     # 管理阶段：只在显式请求保存时（save_to_file=True）才同步写回本地 api.yaml。
     if not use_config_url and save_to_file:
-        save_api_yaml(config_data)
+        backup_path = save_api_yaml(
+            config_data,
+            allow_mass_shrink=allow_mass_shrink,
+            backup_existing=backup_existing,
+        )
+        if persistence_meta is not None:
+            persistence_meta["backup_path"] = backup_path
+        if strict_persistence:
+            # 修改原因：初始化写入后必须回读校验，防止底层写入异常或未落盘却向调用方返回成功。
+            # 修改方式：读取目标文件并核对预期 api_keys 已全部落盘。
+            # 目的：保证初始化成功后重启仍能加载同一份配置。
+            with open(config_file.API_YAML_PATH, "r", encoding="utf-8") as file:
+                saved = yaml.load(file) or {}
+            saved_keys = {
+                str(item.get("api") or "").strip()
+                for item in (saved.get("api_keys") or [])
+                if isinstance(item, dict)
+            }
+            missing_keys = [key for key in api_list if key not in saved_keys]
+            if missing_keys:
+                raise RuntimeError("Config write verification failed: api_keys missing from saved api.yaml")
 
     # 可选：写入数据库（将 DB 作为权威配置）
     if save_to_db:
-        try:
+        if strict_persistence:
             await save_config_to_db(config_data)
-        except Exception as e:
-            logger.warning(f"Failed to save config to DB: {e}")
+        else:
+            try:
+                await save_config_to_db(config_data)
+            except Exception as e:
+                logger.warning(f"Failed to save config to DB: {e}")
 
     return config_data, api_keys_db, api_list
