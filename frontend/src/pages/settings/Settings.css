@@ -1,0 +1,124 @@
+.sy-page {
+  display: flex; flex-direction: column; min-height: 0; height: 100%; max-width: 1120px; margin-inline: auto;
+  color: var(--cp-fg); font-size: 14px; line-height: 1.55; font-variant-numeric: tabular-nums; overflow-wrap: anywhere;
+}
+.dark .sy-page { color-scheme: dark; }
+.sy-page :where(button) {
+  display: inline-flex; gap: 8px; min-height: 36px; align-items: center; justify-content: center; flex: none;
+  border-radius: var(--ctrl-r); padding-inline: 12px; font-weight: 500; white-space: nowrap;
+  transition: background-color .15s, color .15s, transform .15s;
+}
+.sy-page :where(button:enabled:hover) { color: var(--cp-accent); background: var(--cp-inset); }
+.sy-page button:disabled { cursor: default; opacity: .55; }
+.sy-page button svg { width: 16px; height: 16px; stroke-width: 1.8; flex: none; }
+.sy-page :is(button,input,select,summary,textarea):focus-visible { outline: 2px solid var(--cp-accent); outline-offset: -2px; }
+.sy-header,.sy-heading,.sy-actions,.sy-result,.sy-presets,.sy-check,.sy-error { display: flex; align-items: center; gap: 12px; }
+.sy-header,.sy-heading { justify-content: space-between; }
+.sy-header { margin-bottom: 20px; flex: none; }
+.sy-header h1 { font-size: 24px; font-weight: 600; line-height: 1.25; letter-spacing: -.02em; margin-bottom: 8px; }
+.sy-status,.sy-page small,.sy-page p,.sy-check,.sy-result dt { color: var(--cp-muted); font-size: 12px; font-weight: 400; }
+.sy-page .sy-save { color: hsl(var(--primary-foreground)); background: hsl(var(--primary)); min-height: 40px; padding-inline: 16px; }
+.sy-page .sy-save:enabled:hover { filter: brightness(1.08); }
+.sy-page .sy-save:disabled { color: var(--cp-muted); background: var(--cp-paper); border: 1px solid var(--cp-line); opacity: 1; }
+.sy-status button { padding: 0; color: var(--cp-bad); }
+.sy-page .channel-tabs button { gap: 4px; transition: color .15s; background: transparent; }
+.sy-page .channel-viewport { scrollbar-color: var(--cp-line) transparent; }
+.sy-page .channel-page { padding: 24px; }
+.sy-page .channel-page:last-child { padding-bottom: 32px; }
+.sy-heading { margin-bottom: 16px; }
+.sy-heading h2 { font-size: 16px; font-weight: 600; }
+.sy-heading button,.sy-actions button,.sy-error button { border: 1px solid var(--cp-line); }
+.sy-heading p,.sy-access p,.sy-page small { display: block; margin-top: 4px; }
+.sy-page :is(fieldset,label,.sy-grid > div) { min-width: 0; }
+.sy-page :where(label:not(.sy-check),legend) { display: block; font-weight: 500; }
+.sy-page :is(input:not([type=checkbox]),textarea,select) {
+  display: block; width: 100%; min-width: 0; min-height: 36px; padding: 8px 12px; color: var(--cp-fg); background: var(--cp-inset);
+  border: 1px solid transparent; border-radius: var(--ctrl-r); font-weight: 400; font-size: 14px; line-height: 1.5;
+  transition: border-color .15s, background-color .15s;
+}
+.sy-page :is(input:not([type=checkbox]),textarea,select):hover { border-color: var(--cp-line); }
+.sy-page :is(input:not([type=checkbox]),textarea,select):focus { background: var(--cp-paper); }
+.sy-page label > :is(input:not([type=checkbox]),select) { margin-top: 8px; }
+.sy-page input[type=checkbox] { accent-color: var(--cp-accent); width: 16px; height: 16px; flex: none; cursor: pointer; }
+.sy-page textarea { resize: vertical; min-height: 88px; max-height: 320px; }
+.sy-mono,.sy-page code,.sy-price input { font-family: var(--cp-mono); }
+.sy-grid,.sy-timeouts > div,.sy-filters,.sy-fields { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 16px 20px; }
+.sy-access { display: grid; grid-template-columns: minmax(0,1fr) minmax(0,2fr); gap: 20px; margin-top: 24px; }
+.sy-access p { max-width: 36ch; }
+.sy-timeouts > div > :is(section,details) { min-width: 0; padding: 0; background: transparent; border: 0; }
+.sy-page .sy-timeouts > .space-y-3 > :is(section,details) { margin-block: 0; }
+.sy-timeouts > div > details { grid-column: 1 / -1; }
+.sy-timeouts section > div:first-child { flex-wrap: wrap; }
+.sy-timeouts section > div:first-child span { padding: 0; color: var(--cp-muted); background: transparent; }
+.sy-timeouts section > details { border: 0; padding: 0; }
+.sy-timeouts summary { color: var(--cp-muted); font-size: 12px; padding-block: 4px; }
+.sy-timeouts > div > details > summary { color: var(--cp-accent); font-size: 14px; }
+.sy-timeouts section details button { border: 0; color: var(--cp-muted); padding: 4px 8px; }
+.sy-timeouts section details .grid { grid-template-columns: minmax(0,1fr); }
+.sy-timeouts [aria-invalid=true] { border-color: var(--cp-bad); }
+.sy-price,.sy-client { display: grid; gap: 12px; align-items: end; }
+.sy-price { grid-template-columns: minmax(0,2fr) repeat(3,minmax(0,1fr)) 36px; }
+.sy-client { grid-template-columns: 64px minmax(0,1fr) minmax(0,3fr) 36px; }
+.sy-price label,.sy-client label,.sy-filters label:not(.sy-check) { font-size: 12px; color: var(--cp-muted); }
+.sy-price + .sy-price label span { display: none; }
+.sy-client + .sy-client { margin-top: 16px; }
+.sy-client label:first-child input { text-align: center; }
+.sy-page .sy-remove { padding: 0; height: 40px; color: var(--cp-muted); }
+.sy-page .sy-remove:hover,.sy-page .sy-danger,.sy-page [role=alert] { color: var(--cp-bad); }
+.sy-page .sy-empty,.sy-error { justify-content: center; padding-block: 24px; text-align: center; }
+.sy-price-error { margin-bottom: 12px; }
+.sy-note,.sy-cleanup > p,.sy-result { margin-top: 12px; }
+.sy-grid.sy-retention { grid-template-columns: repeat(2,minmax(0,1fr)); }
+.sy-presets { margin-top: 4px; gap: 4px; }
+.sy-presets button { color: var(--cp-muted); padding-inline: 8px; min-height: 32px; font-size: 12px; }
+.sy-presets button[aria-pressed=true] { color: var(--cp-accent); font-weight: 600; }
+.sy-filters { align-items: end; }
+.sy-check { min-height: 36px; gap: 8px; font-size: 14px; color: var(--cp-fg); cursor: pointer; }
+.sy-fields { margin-top: 20px; row-gap: 0; }
+.sy-fields legend { margin-bottom: 8px; }
+.sy-actions { flex-wrap: wrap; margin-top: 20px; }
+.sy-page .sy-actions input { flex: 1; }
+.sy-actions button { min-height: 40px; }
+.sy-result { flex-wrap: wrap; font-size: 14px; }
+.sy-result dl { width: 100%; display: grid; grid-template-columns: repeat(auto-fit,minmax(120px,1fr)); gap: 12px; }
+.sy-loading { margin-top: 64px; }
+.sy-loading div { height: 96px; margin-block: 12px; background: var(--cp-paper); border-radius: var(--box-r); }
+@media (prefers-reduced-motion:no-preference) {
+  .sy-page button:enabled:active:not(.channel-tabs button) { transform: scale(.98); }
+  .sy-loading { animation: pulse 1.6s ease-in-out infinite; }
+}
+@container (max-width: 780px) {
+  .sy-page .channel-page { padding: 20px; }
+  .sy-grid,.sy-filters,.sy-fields { grid-template-columns: repeat(2,minmax(0,1fr)); }
+  .sy-timeouts > div { grid-template-columns: minmax(0,1fr); }
+  .sy-timeouts section > div:nth-child(2) { display: flex; }
+  .sy-timeouts section > div:nth-child(2) label { flex: 1; }
+  .sy-timeouts section + section { border-top: 1px solid var(--cp-subtle); padding-top: 16px; }
+  .sy-access { grid-template-columns: minmax(0,1fr); gap: 8px; margin-top: 16px; }
+  .sy-access p { max-width: none; }
+}
+@container (max-width: 560px) {
+  .sy-page .channel-page { padding: 16px; }
+  .sy-heading { align-items: flex-start; flex-wrap: wrap; gap: 8px; }
+  .sy-heading > button { padding: 0; border: none; color: var(--cp-accent); }
+  .sy-grid,.sy-grid.sy-retention,.sy-filters { grid-template-columns: minmax(0,1fr); gap: 12px; }
+  .sy-price { grid-template-columns: repeat(3,minmax(0,1fr)); gap: 8px; position: relative; }
+  .sy-price label:first-child { grid-column: 1 / -1; margin-right: 44px; }
+  .sy-price + .sy-price label span { display: inline; }
+  .sy-price + .sy-price { margin-top: 16px; }
+  .sy-price .sy-remove { position: absolute; right: 0; top: 28px; width: 36px; }
+  .sy-client { grid-template-columns: 56px minmax(0,1fr) 36px; gap: 8px; }
+  .sy-client label:nth-child(3) { grid-column: 1 / -1; }
+  .sy-client .sy-remove { grid-area: 1 / 3; }
+  .sy-page :is(.sy-price,.sy-client) input { padding-inline: 8px; }
+  .sy-check { font-size: 12px; }
+  .sy-fields { column-gap: 8px; }
+  .sy-actions { display: grid; grid-template-columns: minmax(0,1fr) auto; gap: 8px; }
+  .sy-actions button:first-child { grid-column: 1 / -1; }
+  .sy-page .sy-actions input { padding-inline: 8px; font-size: 12px; }
+}
+@media (max-width: 767px) {
+  .sy-header { margin-bottom: 12px; }
+  .sy-header .sy-save { padding-inline: 12px; }
+  .sy-page .channel-tabs button { font-size: 14px; padding-inline: 12px; }
+}
