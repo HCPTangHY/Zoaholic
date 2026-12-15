@@ -10,7 +10,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Query, Body
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, field_serializer, Field
 
-from sqlalchemy import select, case, func, desc, update, delete, or_
+from sqlalchemy import select, case, func, desc, update, delete, or_, and_, cast, Integer, BigInteger, literal_column
 
 from db import RequestStat, ChannelStat, async_session_scope, DISABLE_DATABASE, DB_TYPE
 from core.stats import get_usage_data, compute_total_cost_from_db, key_history_filter, key_history_sql
@@ -1503,6 +1503,405 @@ async def get_key_analytics_detail(
         start_datetime=start_dt.isoformat(),
         end_datetime=end_dt.isoformat(),
     )
+
+
+# ============ Dashboard (数据看板聚合) ============
+
+# 修改原因：数据看板原来要并发调 /v1/stats、/v1/token_usage、usage_analysis、model_trend 四个接口，
+#           口径不一致（有的按渠道尝试计数，有的按用户请求计数），也没有速度、首字、缓存命中和 Key 维度。
+# 修改方式：新增单一聚合接口，所有统计都在 SQL 里 GROUP BY，不把明细行读进 Python；
+#           查询用 SQLAlchemy 表达式写一遍，D1 分支编译成 SQLite 方言后交给 d1_client，避免两套 SQL。
+# 目的：看板一次请求拿到全部数据，筛选对整页生效，统计口径一致。
+
+_DASHBOARD_BUCKET_STEPS = (60, 300, 900, 1800, 3600, 7200, 10800, 21600, 43200, 86400)
+_DASHBOARD_MAX_BUCKETS = 100
+_DASHBOARD_TOP_MODELS = 5
+_DASHBOARD_BREAKDOWN_LIMIT = 200
+_DASHBOARD_SUM_FIELDS = (
+    "requests", "success", "prompt_tokens", "completion_tokens", "cached_tokens",
+    "cost", "ttft_sum", "ttft_n", "gen_tokens", "gen_time",
+)
+
+
+def _dashboard_bucket_seconds(start_dt: datetime, end_dt: datetime) -> int:
+    """按时间跨度选分桶宽度，保证趋势图不超过 100 根。"""
+    span = max(1.0, (end_dt - start_dt).total_seconds())
+    for step in _DASHBOARD_BUCKET_STEPS:
+        if span / step <= _DASHBOARD_MAX_BUCKETS:
+            return step
+    days = -(-span // (86400 * _DASHBOARD_MAX_BUCKETS))
+    return int(86400 * days)
+
+
+def _dashboard_bucket_expr(column, db_type: str, step: int, offset_seconds: int):
+    """把时间列换算成分桶起点的 UTC 秒数。
+
+    分桶按用户时区对齐：先加偏移再取整，再减回偏移。步长和偏移用内联常量，
+    这样 SELECT 与 GROUP BY 里的表达式完全相同，PostgreSQL 不会因为绑定参数不同而报错。
+    """
+    if db_type == "postgres":
+        epoch = cast(func.floor(func.extract("epoch", column)), BigInteger)
+    elif db_type == "mysql":
+        epoch = cast(func.unix_timestamp(column), BigInteger)
+    else:
+        epoch = cast(func.strftime("%s", column), Integer)
+    step_sql = literal_column(str(int(step)), Integer)
+    offset_sql = literal_column(str(int(offset_seconds)), Integer)
+    return ((epoch + offset_sql) // step_sql) * step_sql - offset_sql
+
+
+def _dashboard_bucket_floor(epoch: int, step: int, offset_seconds: int) -> int:
+    return ((epoch + offset_seconds) // step) * step - offset_seconds
+
+
+def _dashboard_split(value: Optional[str]) -> List[str]:
+    return [item.strip() for item in (value or "").split(",") if item.strip()]
+
+
+def _dashboard_conditions(model_cls, start_dt, end_dt, providers, models, api_keys):
+    """看板公共过滤条件。选中主渠道时一并包含其子渠道（子渠道名格式为 主渠道:引擎）。"""
+    conditions = [model_cls.timestamp >= start_dt, model_cls.timestamp <= end_dt]
+    if providers:
+        conditions.append(or_(*[
+            or_(model_cls.provider == name, model_cls.provider.startswith(f"{name}:", autoescape=True))
+            for name in providers
+        ]))
+    if models:
+        conditions.append(model_cls.model.in_(models))
+    if api_keys is not None:
+        conditions.append(model_cls.api_key.in_(api_keys))
+    return conditions
+
+
+def _dashboard_sum_columns():
+    """看板各维度共用的可加总聚合列。
+
+    速度只统计同时有首字时间、总耗时和输出 token 的请求：输出 token / (总耗时 - 首字时间)。
+    全部列都是求和，所以「渠道 × 模型」的结果可以直接在 Python 里再合并成渠道、模型两个维度。
+    """
+    first = RequestStat.first_response_time
+    total = RequestStat.process_time
+    generated = and_(first > 0, total > first, RequestStat.completion_tokens > 0)
+    return [
+        func.count(RequestStat.id).label("requests"),
+        func.coalesce(func.sum(case((RequestStat.success, 1), else_=0)), 0).label("success"),
+        func.coalesce(func.sum(RequestStat.prompt_tokens), 0).label("prompt_tokens"),
+        func.coalesce(func.sum(RequestStat.completion_tokens), 0).label("completion_tokens"),
+        func.coalesce(func.sum(RequestStat.cached_tokens), 0).label("cached_tokens"),
+        func.coalesce(func.sum(_key_analytics_sa_cost_expr()), 0.0).label("cost"),
+        func.coalesce(func.sum(case((first > 0, first), else_=0.0)), 0.0).label("ttft_sum"),
+        func.coalesce(func.sum(case((first > 0, 1), else_=0)), 0).label("ttft_n"),
+        func.coalesce(func.sum(case((generated, RequestStat.completion_tokens), else_=0)), 0).label("gen_tokens"),
+        func.coalesce(func.sum(case((generated, total - first), else_=0.0)), 0.0).label("gen_time"),
+    ]
+
+
+def _dashboard_raw(row: Mapping[str, Any]) -> Dict[str, float]:
+    return {name: _safe_float(row.get(name)) for name in _DASHBOARD_SUM_FIELDS}
+
+
+def _dashboard_merge(target: Dict[str, float], raw: Dict[str, float]) -> Dict[str, float]:
+    for name in _DASHBOARD_SUM_FIELDS:
+        target[name] = target.get(name, 0.0) + raw.get(name, 0.0)
+    return target
+
+
+def _dashboard_metrics(raw: Dict[str, float]) -> Dict[str, Any]:
+    """把可加总的求和值换算成前端展示的指标。没有样本的比率返回 None，而不是 0。"""
+    requests = int(raw.get("requests", 0))
+    success = int(raw.get("success", 0))
+    prompt = int(raw.get("prompt_tokens", 0))
+    completion = int(raw.get("completion_tokens", 0))
+    cached = int(raw.get("cached_tokens", 0))
+    ttft_n = raw.get("ttft_n", 0.0)
+    gen_time = raw.get("gen_time", 0.0)
+    return {
+        "requests": requests,
+        "success": success,
+        "failed": max(0, requests - success),
+        "success_rate": round(success / requests, 6) if requests else None,
+        "prompt_tokens": prompt,
+        "completion_tokens": completion,
+        "cached_tokens": cached,
+        "total_tokens": prompt + completion,
+        "cost": round(raw.get("cost", 0.0), 8),
+        "avg_ttft": round(raw.get("ttft_sum", 0.0) / ttft_n, 4) if ttft_n else None,
+        "speed": round(raw.get("gen_tokens", 0.0) / gen_time, 3) if gen_time > 0 else None,
+        "cache_hit_rate": round(cached / prompt, 6) if prompt else None,
+    }
+
+
+class _DashboardRunner:
+    """在同一个会话里依次执行看板查询；D1 时把 SQLAlchemy 语句编译成 SQLite SQL 交给 d1_client。"""
+
+    def __init__(self, db_type: str):
+        self.db_type = db_type
+        self._scope = None
+        self._session = None
+        self._d1 = None
+
+    async def __aenter__(self):
+        if self.db_type == "d1":
+            from db import d1_client
+            if d1_client is None:
+                raise HTTPException(status_code=503, detail="D1 client is not initialized.")
+            self._d1 = d1_client
+        else:
+            self._scope = async_session_scope()
+            self._session = await self._scope.__aenter__()
+        return self
+
+    async def __aexit__(self, exc_type, exc, tb):
+        if self._scope is not None:
+            await self._scope.__aexit__(exc_type, exc, tb)
+
+    async def rows(self, stmt) -> List[Dict[str, Any]]:
+        if self._d1 is not None:
+            from sqlalchemy.dialects import sqlite as sqlite_dialect
+            compiled = stmt.compile(dialect=sqlite_dialect.dialect(), compile_kwargs={"render_postcompile": True})
+            params = []
+            for name in compiled.positiontup or []:
+                value = compiled.params[name]
+                if isinstance(value, datetime):
+                    value = format_d1_datetime(value)
+                elif isinstance(value, bool):
+                    value = 1 if value else 0
+                params.append(value)
+            return [dict(row) for row in await self._d1.query_all(str(compiled), params)]
+        result = await self._session.execute(stmt)
+        return [dict(row) for row in result.mappings().all()]
+
+
+def _dashboard_key_label(api_key: str, name: Optional[str]) -> str:
+    return str(name).strip() if name and str(name).strip() else _key_analytics_prefix(api_key)
+
+
+@router.get("/v1/stats/dashboard", dependencies=[Depends(rate_limit_dependency)])
+async def get_dashboard_overview(
+    request: Request,
+    token: str = Depends(verify_admin_api_key),
+    hours: Optional[int] = Query(default=24, ge=1, le=8760),
+    start_datetime: Optional[str] = None,
+    end_datetime: Optional[str] = None,
+    provider: Optional[str] = Query(default=None, description="Provider filter, comma-separated"),
+    model: Optional[str] = Query(default=None, description="Model filter, comma-separated"),
+    key: Optional[str] = Query(default=None, description="API key hash filter, comma-separated"),
+    tz_offset_minutes: int = Query(default=0, ge=-840, le=840),
+):
+    """数据看板聚合接口：汇总、趋势、渠道健康、分布和各维度明细，筛选对全部结果生效。"""
+    start_dt, end_dt, _ = _build_key_analytics_time_range(hours, start_datetime, end_datetime)
+    step = _dashboard_bucket_seconds(start_dt, end_dt)
+    offset = int(tz_offset_minutes) * 60
+    first_bucket = _dashboard_bucket_floor(int(start_dt.timestamp()), step, offset)
+    last_bucket = _dashboard_bucket_floor(int(end_dt.timestamp()), step, offset)
+    bucket_list = list(range(first_bucket, last_bucket + 1, step))
+
+    empty_summary = _dashboard_metrics({})
+    empty_summary["p90_ttft"] = None
+    payload: Dict[str, Any] = {
+        "start_datetime": start_dt.isoformat(),
+        "end_datetime": end_dt.isoformat(),
+        "bucket_seconds": step,
+        "summary": empty_summary,
+        "timeseries": [{"t": t, **_dashboard_metrics({})} for t in bucket_list],
+        "model_timeseries": {"models": [], "requests": {}},
+        "health": [],
+        "endpoints": [],
+        "breakdowns": {"provider_model": [], "provider": [], "model": [], "key": [], "key_model": []},
+        "options": {"providers": [], "models": [], "keys": []},
+    }
+    if DISABLE_DATABASE:
+        return JSONResponse(content=payload)
+
+    providers = _dashboard_split(provider)
+    models = _dashboard_split(model)
+    key_hashes = {item.lower() for item in _dashboard_split(key)}
+    db_type = (DB_TYPE or "sqlite").lower()
+    R = RequestStat
+
+    async with _DashboardRunner(db_type) as run:
+        # 1) 筛选项：只按时间范围，不受其它筛选影响；同时用来把 Key 哈希解析成数据库里的值。
+        time_only = [R.timestamp >= start_dt, R.timestamp <= end_dt]
+        option_rows = await run.rows(
+            select(R.provider.label("provider"), R.model.label("model"), func.count(R.id).label("requests"))
+            .where(*time_only).group_by(R.provider, R.model)
+        )
+        key_rows = await run.rows(
+            select(
+                R.api_key.label("api_key"),
+                func.max(R.api_key_name).label("api_key_name"),
+                func.max(R.api_key_group).label("api_key_group"),
+                func.count(R.id).label("requests"),
+            )
+            .where(*time_only, R.api_key.isnot(None), R.api_key != "")
+            .group_by(R.api_key)
+        )
+        provider_totals: Dict[str, int] = {}
+        model_totals: Dict[str, int] = {}
+        for row in option_rows:
+            count = _safe_int(row.get("requests"))
+            if row.get("provider"):
+                provider_totals[row["provider"]] = provider_totals.get(row["provider"], 0) + count
+            if row.get("model"):
+                model_totals[row["model"]] = model_totals.get(row["model"], 0) + count
+        key_meta: Dict[str, Dict[str, Any]] = {}
+        for row in key_rows:
+            api_key = str(row.get("api_key") or "")
+            key_meta[api_key] = {
+                "key_hash": _key_analytics_hash(api_key),
+                "label": _dashboard_key_label(api_key, row.get("api_key_name")),
+                "key_prefix": _key_analytics_prefix(api_key),
+                "name": row.get("api_key_name"),
+                "group": row.get("api_key_group"),
+                "requests": _safe_int(row.get("requests")),
+            }
+        payload["options"] = {
+            "providers": sorted(provider_totals, key=lambda p: -provider_totals[p]),
+            "models": sorted(model_totals, key=lambda m: -model_totals[m]),
+            "keys": [
+                {k: v for k, v in meta.items() if k != "requests"}
+                for meta in sorted(key_meta.values(), key=lambda m: -m["requests"])
+            ],
+        }
+        api_keys = None
+        if key_hashes:
+            api_keys = [api_key for api_key, meta in key_meta.items() if meta["key_hash"] in key_hashes]
+
+        where = _dashboard_conditions(R, start_dt, end_dt, providers, models, api_keys)
+        sums = _dashboard_sum_columns()
+
+        # 2) 渠道 × 模型、Key × 模型。所有聚合列都可加总，汇总和单维度明细由它们在内存里合并，不再单独扫表
+        pm_rows = await run.rows(
+            select(R.provider.label("provider"), R.model.label("model"), *sums)
+            .where(*where).group_by(R.provider, R.model)
+        )
+        km_rows = await run.rows(
+            select(R.api_key.label("api_key"), R.model.label("model"), func.max(R.timestamp).label("last_used"), *sums)
+            .where(*where, R.api_key.isnot(None), R.api_key != "").group_by(R.api_key, R.model)
+        )
+
+        def ranked(items: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+            return sorted(items, key=lambda item: (-item["requests"], -item["total_tokens"]))[:_DASHBOARD_BREAKDOWN_LIMIT]
+
+        provider_raw: Dict[str, Dict[str, float]] = {}
+        model_raw: Dict[str, Dict[str, float]] = {}
+        provider_model = []
+        for row in pm_rows:
+            raw = _dashboard_raw(row)
+            p = row.get("provider") or ""
+            m = row.get("model") or ""
+            _dashboard_merge(provider_raw.setdefault(p, {}), raw)
+            _dashboard_merge(model_raw.setdefault(m, {}), raw)
+            provider_model.append({"provider": p, "model": m, **_dashboard_metrics(raw)})
+
+        key_raw: Dict[str, Dict[str, float]] = {}
+        key_last: Dict[str, Optional[str]] = {}
+        key_model = []
+        for row in km_rows:
+            api_key = str(row.get("api_key") or "")
+            meta = key_meta.get(api_key) or {"key_hash": _key_analytics_hash(api_key), "label": _key_analytics_prefix(api_key), "group": None}
+            raw = _dashboard_raw(row)
+            _dashboard_merge(key_raw.setdefault(api_key, {}), raw)
+            last_used = _stringify_datetime(row.get("last_used"))
+            if last_used and (key_last.get(api_key) or "") < last_used:
+                key_last[api_key] = last_used
+            key_model.append({
+                "key_hash": meta["key_hash"], "label": meta["label"], "group": meta.get("group"),
+                "model": row.get("model") or "", **_dashboard_metrics(raw),
+            })
+
+        key_items = []
+        for api_key, raw in key_raw.items():
+            meta = key_meta.get(api_key) or {"key_hash": _key_analytics_hash(api_key), "label": _key_analytics_prefix(api_key), "group": None}
+            key_items.append({
+                "key_hash": meta["key_hash"], "label": meta["label"], "group": meta.get("group"),
+                "last_used": key_last.get(api_key), **_dashboard_metrics(raw),
+            })
+
+        model_items = ranked([{"model": m, **_dashboard_metrics(raw)} for m, raw in model_raw.items()])
+
+        # 3) 汇总 + 首字耗时 P90（按样本数取偏移量，跨数据库都能用）
+        summary_raw: Dict[str, float] = {}
+        for raw in provider_raw.values():
+            _dashboard_merge(summary_raw, raw)
+        summary = _dashboard_metrics(summary_raw)
+        summary["p90_ttft"] = None
+        ttft_n = int(summary_raw.get("ttft_n", 0))
+        if ttft_n:
+            p90_rows = await run.rows(
+                select(R.first_response_time.label("v"))
+                .where(*where, R.first_response_time > 0)
+                .order_by(R.first_response_time)
+                .limit(1)
+                .offset(int(0.9 * (ttft_n - 1)))
+            )
+            if p90_rows:
+                summary["p90_ttft"] = round(_safe_float(p90_rows[0].get("v")), 4)
+        payload["summary"] = summary
+        payload["breakdowns"] = {
+            "provider_model": ranked(provider_model),
+            "provider": ranked([{"provider": p, **_dashboard_metrics(raw)} for p, raw in provider_raw.items()]),
+            "model": model_items,
+            "key": ranked(key_items),
+            "key_model": ranked(key_model),
+        }
+
+        # 4) 趋势：按「分桶 × 模型」聚合一次，同时得到整体趋势和前几个模型的请求趋势；缺失的桶补 0
+        bucket = _dashboard_bucket_expr(R.timestamp, db_type, step, offset).label("b")
+        series_rows = await run.rows(
+            select(bucket, R.model.label("model"), *sums).where(*where).group_by(bucket, R.model)
+        )
+        top_models = [item["model"] for item in model_items if item["model"]][:_DASHBOARD_TOP_MODELS]
+        index = {t: i for i, t in enumerate(bucket_list)}
+        by_bucket: Dict[int, Dict[str, float]] = {}
+        per_model = {m: [0] * len(bucket_list) for m in top_models}
+        for row in series_rows:
+            b = _safe_int(row.get("b"))
+            raw = _dashboard_raw(row)
+            _dashboard_merge(by_bucket.setdefault(b, {}), raw)
+            i = index.get(b)
+            if i is not None and row.get("model") in per_model:
+                per_model[row["model"]][i] += int(raw["requests"])
+        payload["timeseries"] = [{"t": t, **_dashboard_metrics(by_bucket.get(t, {}))} for t in bucket_list]
+        payload["model_timeseries"] = {"models": top_models, "requests": per_model}
+
+        # 5) 接口分布
+        endpoint_count = func.count(R.id).label("count")
+        endpoint_rows = await run.rows(
+            select(R.endpoint.label("endpoint"), endpoint_count)
+            .where(*where).group_by(R.endpoint).order_by(desc(endpoint_count)).limit(10)
+        )
+        payload["endpoints"] = [
+            {"endpoint": row.get("endpoint") or "", "count": _safe_int(row.get("count"))} for row in endpoint_rows
+        ]
+
+        # 6) 渠道健康：按渠道尝试统计（含重试中失败的尝试），与原「渠道成功率」口径一致
+        C = ChannelStat
+        health_rows = await run.rows(
+            select(
+                C.provider.label("provider"),
+                func.count(C.id).label("requests"),
+                func.coalesce(func.sum(case((C.success, 1), else_=0)), 0).label("success"),
+            )
+            .where(*_dashboard_conditions(C, start_dt, end_dt, providers, models, api_keys))
+            .group_by(C.provider)
+        )
+        health = []
+        for row in health_rows:
+            total = _safe_int(row.get("requests"))
+            if not total or not row.get("provider"):
+                continue
+            ok = _safe_int(row.get("success"))
+            health.append({"provider": row["provider"], "requests": total, "success": ok, "success_rate": round(ok / total, 6)})
+        # 修改原因：只按成功率升序时，只试过一两次就失败的渠道（0%）会排在最前，真正失败量大的渠道反而被淹没。
+        # 修改方式：按失败次数降序，次数相同再按成功率升序、请求数降序。
+        # 目的：最上面就是对线上影响最大、最该处理的渠道。
+        payload["health"] = sorted(
+            health,
+            key=lambda item: (-(item["requests"] - item["success"]), item["success_rate"], -item["requests"]),
+        )
+
+    return JSONResponse(content=payload)
 
 
 # ============ Usage Analysis (用量分析与费用模拟) ============
