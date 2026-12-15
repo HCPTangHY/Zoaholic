@@ -14,6 +14,7 @@ import httpx
 from fastapi import BackgroundTasks, HTTPException
 from starlette.responses import Response
 
+from core.key_pool import configured_key_index
 from core.log_config import logger
 from core.models import (
     AudioTranscriptionRequest,
@@ -100,6 +101,7 @@ async def process_request(
     # 修改方式：只有 force_api_key 与鉴权阶段写入的 BYOK 上下文真实 key 一致时，才按 BYOK 请求处理。
     # 目的：真实 BYOK 请求不进入本地 key 池；普通单渠道测试仍保留 provider_api_key 统计和 key_rules 定位能力。
     byok_provider_request = bool(force_api_key) and force_api_key == byok_context_key and is_byok_provider(provider)
+    circular_list = provider_api_circular_list.get(channel_id)
     if byok_provider_request:
         api_key = force_api_key
     elif force_api_key:
@@ -107,10 +109,6 @@ async def process_request(
     elif is_local_api_key(provider['provider']):
         api_key = provider['provider']
     elif provider.get("api"):
-        # 修改原因：provider_api_circular_list 已改为普通 dict，读取缺失 provider 不应再创建空 key 池。
-        # 修改方式：使用 get 读取现有循环列表，缺失时返回明确的配置错误。
-        # 目的：避免请求路径因 provider 名不存在而产生长期驻留的空 ThreadSafeCircularList。
-        circular_list = provider_api_circular_list.get(provider['provider'])
         if not circular_list:
             raise HTTPException(status_code=404, detail=f"Provider '{provider['provider']}' API key pool not found")
         api_key = await circular_list.next(original_model)
@@ -124,6 +122,8 @@ async def process_request(
 
     # 将实际使用的 api_key 提前存入 request_info，供重试循环精确定位出错的 key
     current_info_early["_used_api_key"] = original_api_key
+    # 在 OAuth 解析或请求构造失败前，记录本次实际选中的配置项。
+    current_info_early["provider_key_index"] = configured_key_index(circular_list, original_api_key)
     current_info_early["_is_byok_request"] = byok_provider_request
     # 修改原因：OAuth 凭据现在按 provider name 分层，响应 wrapper 的被动 quota 采集也需要知道当前渠道。
     # 修改方式：在请求早期写入 _oauth_channel_id，并把同一 channel_id 传给 OAuthManager.resolve。
@@ -177,29 +177,6 @@ async def process_request(
     if hasattr(request, "model") and getattr(request, "model", None):
         current_info["model"] = request.model
     
-    # 记录渠道ID和上游key索引
-    current_info["provider_id"] = channel_id
-    current_info["_provider_cfg"] = provider  # stream_guard key_rules 用
-    if byok_provider_request:
-        # 修改原因：BYOK 请求没有本地 provider key pool 索引，不能把真实上游 key 映射到 provider_key_index。
-        # 修改方式：显式写 None，覆盖测试或特殊入口中缺失初始化的 request_info。
-        # 目的：让日志和统计消费者都能明确知道本次没有本地渠道 key 索引。
-        current_info["provider_key_index"] = None
-    # 修改原因：BYOK 的 original_api_key 是统计占位符 "*"，不能参与本地 key 索引计算。
-    # 修改方式：仅非 BYOK 请求进入 provider_api_circular_list 索引匹配。
-    # 目的：保持 provider_key_index 为 None，防止 "*" 被当作本地上游 key 处理。
-    if original_api_key and not byok_provider_request:
-        try:
-            # 修改原因：OAuth 解析后 api_key 已是 access_token，不能用于 provider.api 索引匹配。
-            # 修改方式：索引匹配始终使用 original_api_key，也就是配置中的 key_id。
-            # 目的：避免 token 明文进入统计索引逻辑，并保持自动冷却定位正确。
-            circular_list = provider_api_circular_list.get(provider['provider'])
-            if circular_list:
-                api_keys_list = circular_list.items
-                if original_api_key in api_keys_list:
-                    current_info["provider_key_index"] = api_keys_list.index(original_api_key)
-        except (ValueError, TypeError, AttributeError):
-            pass
 
     proxy = safe_get(app.state.config, "preferences", "proxy", default=None)  # global proxy
     proxy = safe_get(provider, "preferences", "proxy", default=proxy)  # provider proxy

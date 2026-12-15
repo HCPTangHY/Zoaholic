@@ -326,6 +326,24 @@ async def call_handler(handler, provider, kind, *, stream=True):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("kind", ["passthrough", "converted"])
+async def test_last_failed_stream_attempt_is_recorded_once(state, monkeypatch, kind):
+    state.info.update(provider_key_index=0, retry_count=1, retry_path=json.dumps([
+        {"provider": "first-channel", "provider_key_index": 1, "status_code": 503, "error": "unavailable"},
+    ]))
+    async with delayed_response(kind, "openai-responses", state, monkeypatch) as (response, gate, _):
+        await send_response(response, gate)
+    assert len(state.records) == 1
+    log = state.records[0]
+    path = json.loads(log["retry_path"])
+    assert log["retry_count"] == len(path) == 2
+    assert [entry["provider_key_index"] for entry in path] == [1, 0]
+    assert [entry["status_code"] for entry in path] == [503, 400]
+    assert path[-1]["provider"] == state.provider["provider"]
+    assert "fake-a" not in log["retry_path"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["passthrough", "converted"])
 async def test_handler_delayed_error_defers_channel_stats_and_next_request_avoids_key(state, monkeypatch, kind):
     gate = asyncio.Event()
     upstream_started = asyncio.Event()

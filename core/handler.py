@@ -1143,6 +1143,10 @@ class ModelRequestHandler:
             except Exception:
                 pass
 
+            # 每次尝试独立记录，选取 Key 前失败时不能沿用上一条记录。
+            attempt_info = self.request_info_getter()
+            attempt_info["provider_key_index"] = None
+            attempt_info["_used_api_key"] = None
             try:
                 has_upstream_attempt = True
                 process_fn = process_request_passthrough if (passthrough_ctx and passthrough_ctx.enabled) else process_request
@@ -1204,14 +1208,13 @@ class ModelRequestHandler:
                 else:
                     full_error = str(e)
 
-                _secret_candidates = [
-                    locals().get("current_api"),
-                    locals().get("byok_real_key"),
-                ]
+                _secret_candidates = [attempt_info.get("_used_api_key"), byok_real_key]
                 full_error = scrub_sensitive_error_text(full_error, _secret_candidates)
 
+                key_index = attempt_info.get("provider_key_index")
                 retry_path.append({
                     "provider": provider_name,
+                    "provider_key_index": key_index,
                     "error": full_error[:2000],  # 增加错误信息长度限制到 2000 字符
                     "status_code": None  # 稍后更新
                 })
@@ -1268,7 +1271,7 @@ class ModelRequestHandler:
                     # 修改原因：该分支此前完全静默，尝试期抛出的非 HTTP/非网络异常（如转换器
                     # RecursionError、payload 解析错误）只把 str(e) 写进 500 响应体，不落任何日志，
                     # 下游反馈 500 时无法定位是哪个渠道哪次尝试抛的什么异常。
-                    # 修改方式：补记渠道、模型、异常类型与消息，附带完整堆栈。
+                    # 下方统一记录脱敏后的异常堆栈，避免 exc_info 重复输出原始凭据。
                     # 目的：任何尝试期异常 500 都可以从日志追溯到具体渠道与异常源头。
                     logger.error(
                         "[attempt_error] provider=%s model=%s exception=%s: %s",
@@ -1276,7 +1279,6 @@ class ModelRequestHandler:
                         request_model_name,
                         type(e).__name__,
                         error_message[:300],
-                        exc_info=True,
                     )
 
                 # ── CDN/WAF 误判修正 ──
@@ -1332,12 +1334,11 @@ class ModelRequestHandler:
                 # ★ 修复：优先从 request_info 获取本次实际使用的 api_key，
                 # 避免并发场景下 after_next_current() 返回其他请求的 key，
                 # 导致冷却/禁用操作作用在错误的 key 上。
-                _current_info_for_key = self.request_info_getter()
                 # 修改原因：provider_api_circular_list 已不再自动创建缺失 provider 的 key 池。
                 # 修改方式：用 get 复用当前渠道循环列表；只有列表存在时才回退读取 after_next_current。
                 # 目的：错误处理路径仍能定位实际 key，同时避免缺失渠道名生成空对象。
                 channel_circular_list = provider_api_circular_list.get(channel_id)
-                current_api = _current_info_for_key.get("_used_api_key")
+                current_api = attempt_info.get("_used_api_key")
                 if not current_api and channel_circular_list:
                     current_api = await channel_circular_list.after_next_current()
 
@@ -1360,7 +1361,7 @@ class ModelRequestHandler:
 
                 # 已提交流的中途错误已由 record_stream_failure 按同一规则处理实际 key，这里不再重复禁用；
                 # 置位后渠道级重建仍按“禁用后剩余 key 数”判断。
-                key_rule_disabled_current = bool(_current_info_for_key.get("_stream_error_handled"))
+                key_rule_disabled_current = bool(attempt_info.get("_stream_error_handled"))
                 # ── 应用 Key Rules 规则：冷却 / 禁用 ──
                 if _rule_result and current_api and channel_circular_list and not is_current_byok_request and not key_rule_disabled_current:
                     _duration = _rule_result.get("duration", 0)
@@ -1482,13 +1483,10 @@ class ModelRequestHandler:
                 if "<head><title>413 Request Entity Too Large</title></head>" in error_message:
                     status_code = 429
 
-                # 修改原因：BYOK 失败日志不能输出用户真实上游 key。
-                # 修改方式：BYOK 请求只打印模板身份或空值，普通请求保留原有 current_api 便于排障。
-                # 目的：上游 401/403 等错误返回给用户即可，不在服务端日志泄露 BYOK key。
-                log_api_key = byok_template_key if (byok_real_key and is_byok_provider(provider)) else current_api
-                logger.error(f"Error {status_code} with provider {channel_id} API key: {log_api_key}: {error_message}")
+                key_label = f"#{key_index + 1}" if key_index is not None else "unknown"
+                logger.error(f"Error {status_code} with provider {channel_id} Key {key_label}: {error_message}")
                 import traceback
-                logger.error(f"[traceback] {traceback.format_exc()}")
+                logger.error(scrub_sensitive_error_text(traceback.format_exc(), _secret_candidates))
 
                 # 更新重试路径中的状态码
                 if retry_path:
@@ -1603,7 +1601,9 @@ class ModelRequestHandler:
         # 修改原因：所有重试失败时旧逻辑把 provider 写成 None，丢失最后一次尝试的渠道。
         # 修改方式：复用失败字段补全 helper，只在 provider_id 和 model 缺失时补写它们。
         # 目的：让重试耗尽后的日志至少保留最后失败渠道和原始请求模型。
-        _fill_failure_provider_info(current_info, provider_name, request_model_name)
+        # 预检跳过的渠道没有使用 Key，列表中的渠道和序号必须来自同一次尝试。
+        last_provider = retry_path[-1]["provider"] if retry_path else provider_name
+        _fill_failure_provider_info(current_info, last_provider, request_model_name)
         # 记录最终的重试信息
         if retry_path:
             current_info["retry_path"] = json.dumps(retry_path, ensure_ascii=False)

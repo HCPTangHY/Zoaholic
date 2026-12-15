@@ -148,6 +148,15 @@ def restore_auto_disabled():
         logger.info(f"[auto_disable_persist] Restored {restored} disabled key(s) from snapshot")
 
 
+def configured_key_index(pool, key: str | None) -> int | None:
+    """返回配置中的零基序号。随机或智能调度会改变 items 的顺序。"""
+    if not key or key == "*":
+        return None
+    items = getattr(pool, "original_items", ())
+    # 同一凭据配置多次时，单凭选中的值无法确定具体是哪一项。
+    return items.index(key) if items.count(key) == 1 else None
+
+
 class ThreadSafeCircularList:
     def __init__(self, items = [], rate_limit={"default": "999999/min"}, schedule_algorithm="round_robin", provider_name=None, disabled_keys=None):
         self.provider_name = provider_name

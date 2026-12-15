@@ -1,0 +1,38 @@
+:root, .dark {
+  --cp-void: hsl(var(--void));
+  --cp-paper: hsl(var(--surface));
+  --cp-inset: hsl(var(--surface-inset));
+  --cp-line: hsl(var(--edge));
+  --cp-subtle: hsl(var(--edge-subtle));
+  --cp-fg: hsl(var(--foreground));
+  --cp-accent: hsl(var(--primary));
+  --cp-muted: #606b7b;
+  --cp-bad: #c02935;
+  --cp-ok: #078165;
+  --cp-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+.dark {
+  --cp-muted: #b2bac8;
+  --cp-bad: #fb8087;
+  --cp-ok: #4ad9b0;
+  --cp-accent: #669ffc;
+}
+.channel-plane {
+  --cp-fill: var(--cp-inset);
+  --cp-stroke: var(--cp-line);
+  position: relative;
+  isolation: isolate;
+  min-width: 0;
+}
+.channel-plane > .channel-plane-outline {
+  position: absolute;
+  pointer-events: none;
+  z-index: -1;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  fill: var(--cp-fill);
+  stroke: var(--cp-stroke);
+  stroke-width: 1;
+}
+.channel-plane-head, .channel-plane-body { min-width: 0; }

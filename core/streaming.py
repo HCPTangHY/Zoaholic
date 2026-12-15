@@ -18,7 +18,7 @@ from core.stream_errors import (
     StreamInspector, UpstreamStreamError, record_stream_failure, stream_error_from_exception,
 )
 from core.stats import enqueue_stats
-from core.utils import truncate_for_logging
+from core.utils import scrub_sensitive_error_text, truncate_for_logging
 from utils import safe_get
 
 
@@ -117,6 +117,9 @@ class LoggingStreamingResponse(Response):
                         ct = int(current_info.get("completion_tokens") or 0)
                         if pt > 0 or ct > 0:
                             current_info["total_tokens"] = pt + ct
+                    # 已开始响应的流不会再进入 handler 的异常分支。补齐重试后的最后一次失败。
+                    if current_info.get("retry_path") and current_info.get("success") is False:
+                        self._record_failed_retry()
                     # 渠道统计必须等待真实流结束，不能在创建 Response 时提前记成功。
                     channel_stats = current_info.pop("_channel_stats_call", None)
                     if channel_stats:
@@ -130,6 +133,25 @@ class LoggingStreamingResponse(Response):
                 finally:
                     self.current_info = None
                     self.body_iterator = None
+
+    def _record_failed_retry(self):
+        info = self.current_info
+        try:
+            path = json.loads(info["retry_path"])
+        except (ValueError, TypeError):
+            return
+        if not isinstance(path, list) or not path:
+            return
+        error = info.get("_stream_error") or {}
+        message = error.get("message") or ("客户端断开连接" if info.get("status_code") == 499 else "流式响应中断")
+        path.append({
+            "provider": info.get("provider_id") or info.get("provider"),
+            "provider_key_index": info.get("provider_key_index"),
+            "status_code": error.get("status_code") or info.get("status_code"),
+            "error": scrub_sensitive_error_text(message, [info.get("_used_api_key"), info.get("_byok_real_key")])[:2000],
+        })
+        info["retry_path"] = json.dumps(path, ensure_ascii=False)
+        info["retry_count"] = len(path)
 
     async def _render_stream_error(self, error):
         """协议字段由入口方言生成；核心只提供统一错误对象。"""

@@ -1,28 +1,38 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
-import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { Buffer } from 'node:buffer';
+import { fileURLToPath, URL } from 'node:url';
+import { build } from 'esbuild';
 
-// 修改原因：日志详情展开区按数据流方向分为请求链路（用户→上游）和响应链路（上游→用户）两段手风琴。
-// 修改方式：直接读取 Logs.tsx 源码，断言展开区保留请求/响应两个分组和七个数据手风琴。
-// 目的：防止后续调整日志详情时把展开内容塞回单一长列表。
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const frontendRoot = path.resolve(__dirname, '..');
-const source = readFileSync(path.resolve(frontendRoot, 'src/pages/Logs.tsx'), 'utf8');
-
-const start = source.indexOf('按数据流方向分组');
-assert.notEqual(start, -1, '日志详情应保留按数据流方向分组的展开区');
-const detailSection = source.slice(start, start + 3000);
-
-assert.match(detailSection, /请求 →/, '展开区应保留请求链路分组');
-assert.match(detailSection, /← 响应/, '展开区应保留响应链路分组');
-assert.match(detailSection, /<JsonAccordion title="客户端请求头" data=\{detailLog\.request_headers\}/, '请求链路应包含客户端请求头');
-assert.match(detailSection, /<BodyAccordion title="客户端请求体" data=\{detailLog\.request_body\}/, '请求链路应包含客户端请求体');
-assert.match(detailSection, /<JsonAccordion title="上游请求头" data=\{detailLog\.upstream_request_headers\}/, '请求链路应包含上游请求头');
-assert.match(detailSection, /<BodyAccordion title="上游请求体" data=\{detailLog\.upstream_request_body\}/, '请求链路应包含上游请求体');
-assert.match(detailSection, /<JsonAccordion title="上游响应头" data=\{detailLog\.upstream_response_headers\}/, '响应链路应包含上游响应头');
-assert.match(detailSection, /<BodyAccordion title="上游响应体" data=\{detailLog\.upstream_response_body\}/, '响应链路应包含上游响应体');
-assert.match(detailSection, /<BodyAccordion title="客户端响应体" data=\{detailLog\.response_body\}/, '响应链路应包含客户端响应体');
-
-console.log('logs accordion layout regression passed');
-process.exit(0);
+// Render the actual component so tests cover field order, default disclosure and safe content.
+const { outputFiles } = await build({
+  stdin: {
+    contents: `import { createElement } from 'react';
+      import { renderToStaticMarkup } from 'react-dom/server.browser';
+      import { PayloadView, RetryPath } from './PayloadView';
+      export const render = log => renderToStaticMarkup(createElement(PayloadView, {log}));
+      export const retry = log => renderToStaticMarkup(createElement(RetryPath, {log}));`,
+    resolveDir: fileURLToPath(new URL('../src/pages/logs/', import.meta.url)),
+  },
+  bundle: true, write: false, platform: 'node', format: 'esm', jsx: 'automatic',
+  define: { 'process.env.NODE_ENV': '"production"' }, loader: { '.css': 'empty' },
+});
+const { render, retry } = await import(`data:text/javascript;base64,${Buffer.from(outputFiles[0].contents).toString('base64')}`);
+const html = render({
+  request_body: JSON.stringify({ messages: [{ role: 'user', content: '**问题** ![远程图片](https://example.invalid/test)' }] }),
+  response_body: JSON.stringify({ choices: [{ message: { content: '## 回答\n\n| a | b |\n|---|---|\n| 1 | 2 |' } }] }),
+  request_headers: '{"x-hidden":"closed-header"}', upstream_request_headers: '{}',
+  upstream_request_body: '{"model":"hidden-model"}', upstream_response_headers: '{}', upstream_response_body: 'closed-body',
+});
+const buttons = [...html.matchAll(/<button class="lg-handle" aria-expanded="(true|false)"[^>]*>[\s\S]*?<span>([^<]+)<\/span>/g)];
+assert.deepEqual(buttons.map(([, open, label]) => [label, open]), [
+  ['客户端请求体', 'true'], ['客户端响应体', 'true'], ['客户端请求头', 'false'], ['上游请求头', 'false'],
+  ['上游请求体', 'false'], ['上游响应头', 'false'], ['上游响应体', 'false'],
+]);
+assert.equal((html.match(/channel-plane-outline/g) || []).length, 7);
+assert.match(html, /<strong>问题<\/strong>/);
+assert.match(html, /<table>/);
+assert.doesNotMatch(html, /closed-header|hidden-model|closed-body|<img|<details/);
+assert.match(render({}), /没有可用/);
+assert.match(render({ request_body: 'incomplete {' }), /incomplete/);
+const path = retry({ retry_path: '[{"provider":"alpha","status_code":429}]', success: true, provider: 'beta', provider_key_index: 0 });
+assert.match(path, /alpha[\s\S]*Key 未记录[\s\S]*beta[\s\S]*Key #1/);
