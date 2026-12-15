@@ -253,8 +253,9 @@ async def test_failed_key_budget_downgrades_even_if_cooldown_expires(make_case):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("auto_retry,status", [(False, 503), (True, 400), (True, 429)])
-async def test_disabled_or_nonretryable_image_failure_is_not_retried(make_case, auto_retry, status):
+async def test_image_failure_retry_path_records_each_selected_key(make_case, auto_retry, status):
     async def fail(data, chosen):
+        case.info["provider_key_index"] = 0 if chosen["provider"] == "p0" else 1
         raise HTTPException(status, "upstream rejected request")
 
     case = make_case([provider("p0"), provider("p1", 1)], {"p0": Pool(), "p1": Pool()},
@@ -262,7 +263,11 @@ async def test_disabled_or_nonretryable_image_failure_is_not_retried(make_case, 
     kwargs = {} if auto_retry else {"override_providers": case.app.state.config["providers"]}
     response = await case.handler.request_model(request(), 0, None, **kwargs)
     assert response.status_code == status
-    assert case.attempts == ["p0"]
+    # 429 按普通限流规则切换渠道，400 或禁用重试时只尝试首个渠道。
+    expected = [("p0", 0), ("p1", 1)] if auto_retry and status == 429 else [("p0", 0)]
+    assert case.attempts == [name for name, _ in expected]
+    path = json.loads(case.info["retry_path"])
+    assert [(entry["provider"], entry["provider_key_index"]) for entry in path] == expected
 
 
 @pytest.mark.asyncio

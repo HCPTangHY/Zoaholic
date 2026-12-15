@@ -430,7 +430,12 @@ async def test_handler_pre_output_rate_limit_retries_and_only_successful_attempt
         assert b"success" in wire and b"quota limit" not in wire
         assert len(stats) == 2 and stats[1][1]["success"] is True
         assert len(state.records) == 1 and state.records[0]["success"] is True
-        assert not state.records[0].get("_stream_error")
+        record = state.records[0]
+        assert not record.get("_stream_error")
+        path = json.loads(record["retry_path"])
+        assert [(hop["provider_key_index"], hop["status_code"]) for hop in path] == [(0, 429)]
+        assert "fake-a" not in record["retry_path"] and "fake-b" not in record["retry_path"]
+        assert record["provider_key_index"] == 1
         assert sorted(closed) == [False, True]
 
 
