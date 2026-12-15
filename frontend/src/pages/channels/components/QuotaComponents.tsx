@@ -181,28 +181,14 @@ export function QuotaRings({ gauges, hideText, centerLabel }: { gauges: QuotaGau
   if (visibleGauges.length === 1) {
     const gauge = visibleGauges[0];
     const mode = gauge.display_mode || (gauge.percent != null ? 'percent' : 'quota');
-    const displayText = getQuotaRingText(gauge, gauge.percent ?? null);
+    // 旧余额返回值可能只有 available，沿用 getBalancePercent 对 quota 模式的 100 单位刻度。
+    const pct = clampRackPercent(gauge.percent ?? (mode === 'quota' ? gauge.available : null));
+    const displayText = getQuotaRingText(gauge, pct);
     const textSize = displayText.length > 5 ? 'text-[8px]' : 'text-[11px]';
-
-    if (mode === 'quota') {
-      // quota 模式：available 对比 100 画弧线 + 金额文字
-      const pct = clampRackPercent(gauge.percent);
-      const stroke = getQuotaGaugeStrokeColor(gauge, pct, '');
-      return (
-        <div className="relative flex h-12 w-12 items-center justify-center" title={`余额: ${displayText}`}>
-          <svg className="h-12 w-12" viewBox="0 0 64 64" aria-hidden="true">
-            <RackRingCircle radius={25} strokeWidth={6} percent={pct} color={stroke} trackOpacity={pct == null ? 0.45 : 0.8} />
-          </svg>
-          {!hideText && <span className={`absolute inset-0 flex items-center justify-center ${textSize} font-bold font-mono ${getQuotaRingTextClass(gauge, pct)}`}>{displayText}</span>}
-        </div>
-      );
-    }
-
-    // percent / amount 模式：正常弧线
-    const pct = clampRackPercent(gauge.percent);
     const stroke = getQuotaGaugeStrokeColor(gauge, pct, '');
+    const title = mode === 'quota' ? `余额: ${displayText}` : `${gauge.label}: ${pct == null ? '未知' : `${pct.toFixed(1)}%`}`;
     return (
-      <div className="relative flex h-12 w-12 items-center justify-center" title={`${gauge.label}: ${pct == null ? '未知' : `${pct.toFixed(1)}%`}`}>
+      <div className="relative flex h-12 w-12 items-center justify-center" title={title}>
         <svg className="h-12 w-12" viewBox="0 0 64 64" aria-hidden="true">
           <RackRingCircle radius={25} strokeWidth={6} percent={pct} color={stroke} trackOpacity={pct == null ? 0.45 : 0.8} />
         </svg>
@@ -223,7 +209,7 @@ export function QuotaRings({ gauges, hideText, centerLabel }: { gauges: QuotaGau
   // 修改方式：centerLabel 存在时圆心改显层级文本，双窗口百分比仍保留在 title 悬浮提示和完整行 badge 中。
   // 目的：机房卡片一眼识别套餐层级，文字颜色继续跟随首个窗口的余量分档。
   const centerText = centerLabel || getQuotaRingText(visibleGauges[0], quotaInner);
-  const centerSize = centerText.length > 5 ? 'text-[8px]' : 'text-[11px]';
+  const centerSize = centerText.length > 4 ? 'text-[8px]' : 'text-[9px]';
   return (
     <div className="relative flex h-12 w-12 items-center justify-center" title={`${visibleGauges[0].label}: ${quotaInner ?? '?'}% · ${visibleGauges[1].label}: ${quotaOuter ?? '?'}%`}>
       <svg className="h-12 w-12" viewBox="0 0 64 64" aria-hidden="true">
@@ -232,7 +218,7 @@ export function QuotaRings({ gauges, hideText, centerLabel }: { gauges: QuotaGau
       </svg>
       {!hideText && (
         <span className={`absolute inset-0 flex items-center justify-center ${centerSize} font-bold font-mono ${getQuotaRingTextClass(visibleGauges[0], quotaInner)}`}>
-          {centerText}
+          <span className="max-w-[25px] truncate">{centerText}</span>
         </span>
       )}
     </div>

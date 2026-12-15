@@ -1,735 +1,406 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
-import { apiFetch } from '../lib/api';
-import { toastSuccess, toastError } from '../components/Toast';
+import * as Menu from '@radix-ui/react-dropdown-menu';
 import {
-  Puzzle,
-  Upload,
-  RefreshCw,
-  Trash2,
-  Power,
-  PowerOff,
-  RotateCcw,
-  Search,
-  Folder,
-  Info,
-  AlertTriangle,
-  ChevronDown,
-  ChevronRight,
-  Settings2,
-  Tag,
-  Code2,
-  FileText,
-  Zap,
-  Lock,
-  X,
+  AlertCircle, AlertTriangle, ArrowDown, ArrowUp, ArrowUpDown, AudioLines, Cable, Check,
+  ChevronDown, ChevronRight, Copy, FileCode2, FileText, Focus, Folder, Info, KeyRound,
+  Loader2, MoreHorizontal, Package, RefreshCw, RotateCcw, ScanLine, Search, ShieldCheck,
+  SlidersHorizontal, Trash2, Upload, Workflow, X,
 } from 'lucide-react';
-import { useAuthStore } from '../store/authStore';
+import { ProviderLogo } from '../components/ProviderLogos';
+import { fmtErr, toastError, toastSuccess } from '../components/Toast';
+import { apiFetch } from '../lib/api';
+import { PlaneUnion } from './channels/components/PlaneUnion';
+import {
+  actionFailure, emptyFilters, facets, orders, pluginEntry, pluginList, stages, statuses,
+  type Filters, type Order, type Plugin, type Status,
+} from './plugins/catalog';
+import './plugins/Plugins.css';
 
-interface PluginInfo {
-  name: string;
-  version?: string;
-  description?: string;
-  author?: string;
-  source?: string;
-  path?: string;
-  enabled: boolean;
-  extensions?: string[];
-  dependencies?: string[];
-  loaded_at?: string | null;
-  error?: string | null;
-  metadata?: {
-    category?: string;
-    tags?: string[];
-    params_hint?: string;
-    provider_config?: {
-      key: string;
-      type?: 'json' | 'text';
-      title?: string;
-      description?: string;
-      example?: unknown;
-    };
-    [key: string]: unknown;
-  };
+type Operation = 'enable' | 'disable' | 'reload';
+type Panel = { type: 'info' | 'upload' } | { type: 'uninstall'; name: string };
+type SystemStatus = { initialized: boolean; loader?: { plugin_dirs?: string[] } };
+type Registered = { plugin_name: string; balance_enrichers?: unknown[] };
+const endpoint = (name: string) => `/v1/plugins/${encodeURIComponent(name)}`;
+
+async function request(url: string, options?: RequestInit) {
+  const response = await apiFetch(url, options);
+  const data = await response.json().catch(() => null);
+  if (!response.ok || !data) throw new Error(fmtErr(data || {}, `请求失败（HTTP ${response.status}）`));
+  return data;
 }
 
-type PluginStatus = {
-  initialized?: boolean;
-  loader?: {
-    plugin_dirs?: string[];
-    total_plugins?: number;
-    enabled_plugins?: number;
-  };
-  registry?: Record<string, unknown>;
-};
+async function copy(text: string) {
+  try { await navigator.clipboard.writeText(text); toastSuccess('已复制'); }
+  catch { toastError('无法访问剪贴板，请手动复制'); }
+}
 
-export default function Plugins() {
-  const { token } = useAuthStore();
+function More({ label, children, disabled }: { label: string; children: ReactNode; disabled?: boolean }) {
+  return <Menu.Root>
+    <Menu.Trigger className="pl-icon" aria-label={label} title="更多操作" disabled={disabled}><MoreHorizontal /></Menu.Trigger>
+    <Menu.Portal>
+      <Menu.Content className="pl-menu" align="end" sideOffset={4} collisionPadding={8}
+        onCloseAutoFocus={event => { if (document.querySelector('.pl-dialog')) event.preventDefault(); }}>
+        {children}
+      </Menu.Content>
+    </Menu.Portal>
+  </Menu.Root>;
+}
 
-  const [plugins, setPlugins] = useState<PluginInfo[]>([]);
-  const [status, setStatus] = useState<PluginStatus | null>(null);
-  const [loading, setLoading] = useState(true);
+function PluginIcon({ p }: { p: Plugin }) {
+  if (p.error) return <span className="pl-chip pl-bad"><AlertTriangle /></span>;
+  if (/^(claude|deepseek|gemini|oai|openai)_/i.test(p.name)) {
+    return <span className="pl-logo" aria-hidden="true"><ProviderLogo name={p.name} engine={p.name.startsWith('oai_') ? 'openai' : ''} /></span>;
+  }
+  const Icon = p.types.includes('渠道扩展') ? Cable : p.active.includes('密钥入站') ? ShieldCheck
+    : p.name.includes('file') ? FileText : p.name.includes('stream') ? AudioLines
+    : p.name.includes('image') ? Focus : p.params.length ? SlidersHorizontal : Package;
+  return <span className="pl-chip"><Icon /></span>;
+}
 
-  const [search, setSearch] = useState('');
-  const [expanded, setExpanded] = useState<Set<string>>(new Set());
+const paramTypes = { select: '选项', 'multi-select': '多选', text: '文本', textarea: '多行文本', number: '数字', toggle: '开关' };
+function PluginDetails({ p, summary }: { p: Plugin; summary: string }) {
+  const { config, error } = p;
+  const example = typeof config?.example === 'string' ? config.example : JSON.stringify(config?.example, null, 2);
+  const copyButton = (text: string) => <button className="pl-link" onClick={() => copy(text)}><Copy />复制</button>;
+  return <div className="pl-details">
+    <div className="pl-mobile-meta">{summary}</div>
+    {error && <div className="pl-error"><div className="pl-heading"><h3>加载失败</h3>{copyButton(error)}</div><pre>{error}</pre></div>}
+    {p.description && <p>{p.description}</p>}
+    {p.active.length > 0 && <section>
+      <h3>作用阶段</h3>
+      <div className="pl-track" role="img" aria-label={p.active.join('、')}>
+        {stages.map(([key, label]) => <span key={key} data-active={p.active.includes(label) || undefined}><i />{label}</span>)}
+      </div>
+    </section>}
+    {(p.params.length > 0 || p.hint) && <section>
+      <h3>参数说明 <small>只读</small></h3>
+      {p.params.length > 0 && <div className="pl-params">
+        <div><span>参数</span><span>类型</span><span>默认值</span><span>说明</span></div>
+        {p.params.map(param => {
+          const options = Array.isArray(param.options) ? param.options.map(o => o.value || '默认').join(' / ') : '';
+          const limits = param.min != null && param.max != null ? `${param.min}–${param.max}` : '';
+          return <div key={param.key}>
+            <code>{param.key}</code><span>{paramTypes[param.type] || param.type}</span>
+            <code>{param.default == null || param.default === '' ? '—' : String(param.default)}</code>
+            <span>{[param.label, options || param.description || limits].filter(Boolean).join(' · ')}</span>
+          </div>;
+        })}
+      </div>}
+      {p.hint && <p className="pl-note">{p.hint}</p>}
+    </section>}
+    {config && <section>
+      <div className="pl-heading"><h3>渠道配置 {config.title && <small>{config.title}</small>}</h3>{example && copyButton(example)}</div>
+      <code>{config.key} · {config.type || 'json'}</code>
+      {config.description && <p className="pl-note">{config.description}</p>}
+      {example && <pre>{example}</pre>}
+    </section>}
+    <div className="pl-facts">
+      <section>
+        <h3>扩展点与依赖</h3>
+        <dl>
+          <dt>扩展点</dt><dd>{p.extensions.length ? p.extensions.map(name => <code key={name}>{name}</code>) : '未声明'}</dd>
+          <dt>依赖</dt><dd>{p.dependencies.join('、') || '无'}</dd>
+          <dt>分类</dt><dd>{p.metadata?.category || p.types.join('、')}</dd>
+          {!!p.tags.length && <><dt>标签</dt><dd>{p.tags.join(' · ')}</dd></>}
+        </dl>
+      </section>
+      <section>
+        <h3>文件与加载信息</h3>
+        <dl>
+          <dt>作者</dt><dd>{p.author || '—'}</dd>
+          <dt>来源</dt><dd>{p.source || '—'}</dd>
+          <dt>路径</dt><dd><code>{p.path || '—'}</code></dd>
+          <dt>加载时间</dt><dd>{p.loaded ? new Date(p.loaded).toLocaleString() : '—'}</dd>
+          <dt>状态</dt><dd>{p.status}</dd>
+        </dl>
+      </section>
+    </div>
+  </div>;
+}
 
-  const fileInputRef = useRef<HTMLInputElement | null>(null);
-  const [uploading, setUploading] = useState(false);
-  const [pendingAction, setPendingAction] = useState<
-    | { type: 'upload'; file: File }
-    | { type: 'uninstall'; pluginName: string }
-    | null
-  >(null);
+function PluginRow({ p, open, toggle, busy, perform, uninstall }: {
+  p: Plugin; open: boolean; toggle: () => void; busy: boolean;
+  perform: (op: Operation) => void; uninstall: () => void;
+}) {
+  const entryPoint = p.source === 'entry_point';
+  const version = p.version && p.version !== 'unknown' ? `v${p.version.replace(/^v/, '')}` : '';
+  const label = p.error ? '加载失败' : p.labels.join(' · ');
+  const summary = [version, label].filter(Boolean).join(' · ');
+  const StageIcon = p.error ? AlertCircle : p.active.length > 1 ? Workflow : p.active.includes('密钥入站') ? KeyRound
+    : p.active.includes('响应拦截') ? ArrowDown : p.active.length ? ArrowUp : p.types.includes('渠道扩展') ? Cable : Package;
+  const description = p.error || p.description || p.metadata?.category || p.types.join(' · ');
+  const header = <>
+    <button className="pl-open" aria-expanded={open} aria-label={`${open ? '收起' : '展开'} ${p.name}`} onClick={toggle}
+      onKeyDown={event => { if (open && event.key === 'Escape') toggle(); }}>
+      <span className="pl-identity" data-plane-active={open || undefined}>
+        {open ? <ChevronDown /> : <ChevronRight />}<PluginIcon p={p} />
+        <span className="pl-text">
+          <span className="pl-title"><strong title={p.name}>{p.name}</strong>{version && <code>{version}</code>}</span>
+          {!open && <><span className="pl-description" title={description}>{description}</span><span className="pl-mobile-meta">{summary}</span></>}
+        </span>
+      </span>
+      <span className="pl-stages" title={label}><StageIcon /><span>{label}</span></span>
+    </button>
+    {busy ? <Loader2 role="status" aria-label="操作中" className="animate-spin" />
+      : p.error ? <button className="pl-retry" disabled={entryPoint} onClick={() => perform('reload')}><RotateCcw />重试</button>
+      : <button className="plane-switch" role="switch" aria-checked={p.enabled} aria-label={`全局启用 ${p.name}`}
+          disabled={entryPoint && !p.enabled} title={p.enabled ? '禁用并保留文件' : '启用插件'}
+          onClick={() => perform(p.enabled ? 'disable' : 'enable')}><span /></button>}
+    <More label={`${p.name} 的更多操作`} disabled={busy}>
+      {!entryPoint && <Menu.Item onSelect={() => perform('reload')}><RotateCcw />{p.error ? '重试加载' : p.enabled ? '重新加载' : '加载并启用'}</Menu.Item>}
+      <Menu.Item onSelect={() => copy(p.name)}><Copy />复制名称</Menu.Item>
+      {p.path && <Menu.Item onSelect={() => copy(p.path!)}><Folder />复制路径</Menu.Item>}
+      {!entryPoint && <><Menu.Separator /><Menu.Item className="pl-bad" onSelect={uninstall}><Trash2 />卸载插件</Menu.Item></>}
+    </More>
+  </>;
+  return <PlaneUnion className={`pl-row${open ? ' pl-expanded' : ''}${p.error ? ' pl-failed' : !p.enabled ? ' pl-off' : ''}`} header={header}>
+    {open && <PluginDetails p={p} summary={summary} />}
+  </PlaneUnion>;
+}
+
+function PluginDialog({ panel, plugins, close, refresh }: {
+  panel: Panel; plugins: Plugin[]; close: () => void; refresh: () => Promise<void>;
+}) {
+  const picker = useRef<HTMLInputElement>(null);
+  const [file, setFile] = useState<File | null>(null);
   const [adminPassword, setAdminPassword] = useState('');
-  const [confirmSubmitting, setConfirmSubmitting] = useState(false);
-
-  const authHeaders = useMemo<Record<string, string>>(
-    () => (token ? { Authorization: `Bearer ${token}` } : ({} as Record<string, string>)),
-    [token]
-  );
-
-  const fetchAll = async () => {
-    if (!token) return;
-    setLoading(true);
-    try {
-      const [listRes, statusRes] = await Promise.all([
-        apiFetch('/v1/plugins', { headers: authHeaders }),
-        apiFetch('/v1/plugins/status', { headers: authHeaders }),
-      ]);
-
-      if (listRes.ok) {
-        const data = await listRes.json();
-        setPlugins(Array.isArray(data?.plugins) ? data.plugins : []);
-      } else {
-        const err = await listRes.json().catch(() => ({}));
-        toastError(err, "加载插件列表失败");
-      }
-
-      if (statusRes.ok) {
-        const data = await statusRes.json();
-        setStatus(data || null);
-      }
-    } catch (e) {
-      console.error(e);
-      toastError('加载插件信息失败（网络错误）');
-    } finally {
-      setLoading(false);
-    }
-  };
-
+  const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState('');
+  const [system, setSystem] = useState<SystemStatus>();
+  const uploading = panel.type === 'upload';
+  const info = panel.type === 'info';
   useEffect(() => {
-    fetchAll();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
-
-  const filtered = useMemo(() => {
-    const q = search.trim().toLowerCase();
-    if (!q) return plugins;
-    return plugins.filter(p => {
-      const tags = p.metadata?.tags?.join(' ') || '';
-      const hay = `${p.name} ${p.version || ''} ${p.description || ''} ${p.author || ''} ${p.source || ''} ${tags}`.toLowerCase();
-      return hay.includes(q);
+    if (!info) return;
+    const controller = new AbortController();
+    request('/v1/plugins/status', { signal: controller.signal }).then(setSystem).catch(e => {
+      if (!controller.signal.aborted) setError(e.message);
     });
-  }, [plugins, search]);
+    return () => controller.abort();
+  }, [info]);
 
-  const toggleExpand = (name: string) => {
-    setExpanded(prev => {
-      const next = new Set(prev);
-      if (next.has(name)) next.delete(name);
-      else next.add(name);
-      return next;
-    });
-  };
-
-  const callAction = async (
-    url: string,
-    options?: RequestInit,
-    successMessage?: string,
-    refreshAfter: boolean = true
-  ) => {
-    if (!token) return;
+  function selectFile(files: FileList) {
+    const candidate = files[0];
+    const problem = files.length !== 1 || !/\.(py|zip)$/.test(candidate.name) ? '请选择一个 .py 或 .zip 文件。'
+      : !candidate.size || candidate.size > 16 * 1024 * 1024 ? '文件不能为空，大小不得超过 16 MiB。' : '';
+    setError(problem);
+    setFile(problem ? null : candidate);
+    setAdminPassword('');
+  }
+  async function submit(event: FormEvent) {
+    event.preventDefault();
+    if (submitting || !adminPassword || info || (uploading && !file)) return;
+    setSubmitting(true);
+    setError('');
     try {
-      const res = await apiFetch(url, {
-        ...options,
-        headers: {
-          ...((options?.headers || {}) as Record<string, string>),
-          ...authHeaders,
-        },
-      });
-
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        toastError(data?.detail || `操作失败: HTTP ${res.status}`);
-        return;
-      }
-
-      if (successMessage) toastSuccess(successMessage);
-      if (refreshAfter) await fetchAll();
-    } catch (e) {
-      console.error(e);
-      toastError('操作失败（网络错误）');
-    }
-  };
-
-  const handleUploadClick = () => {
-    fileInputRef.current?.click();
-  };
-
-  const closePasswordDialog = () => {
-    if (confirmSubmitting) return;
-    setPendingAction(null);
-    setAdminPassword('');
-  };
-
-  const requestUploadFile = (file: File) => {
-    setAdminPassword('');
-    setPendingAction({ type: 'upload', file });
-  };
-
-  const requestUninstallPlugin = (pluginName: string) => {
-    setAdminPassword('');
-    setPendingAction({ type: 'uninstall', pluginName });
-  };
-
-  const handleConfirmProtectedAction = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!token || !pendingAction) return;
-    if (!adminPassword) {
-      toastError('请输入管理员密码');
-      return;
-    }
-
-    setConfirmSubmitting(true);
-    if (pendingAction.type === 'upload') setUploading(true);
-    try {
-      if (pendingAction.type === 'upload') {
-        const fd = new FormData();
-        fd.append('file', pendingAction.file);
-        fd.append('admin_password', adminPassword);
-
-        const res = await apiFetch('/v1/plugins/upload', {
-          method: 'POST',
-          headers: authHeaders,
-          body: fd,
-        });
-
-        const data = await res.json().catch(() => ({}));
-        if (!res.ok) {
-          toastError(data?.detail || `上传失败: HTTP ${res.status}`);
-          return;
-        }
-
-        setPendingAction(null);
-        setAdminPassword('');
-        toastSuccess(data?.message || '插件上传成功');
-        await fetchAll();
-      } else {
-        const res = await apiFetch(`/v1/plugins/${encodeURIComponent(pendingAction.pluginName)}`, {
-          method: 'DELETE',
-          headers: {
-            ...authHeaders,
-            'Content-Type': 'application/json',
-          },
+      if (panel.type === 'uninstall') {
+        const result = await request(endpoint(panel.name), {
+          method: 'DELETE', headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ admin_password: adminPassword }),
         });
-
-        const data = await res.json().catch(() => ({}));
-        if (!res.ok) {
-          toastError(data?.detail || `卸载失败: HTTP ${res.status}`);
-          return;
-        }
-
-        const removedName = pendingAction.pluginName;
-        setPendingAction(null);
-        setAdminPassword('');
-        toastSuccess(`已卸载 ${removedName}`);
-        await fetchAll();
+        const failure = actionFailure(result);
+        if (failure) throw new Error(failure);
+        toastSuccess(`已卸载 ${panel.name}`);
+      } else if (file) {
+        const fd = new FormData();
+        fd.append('file', file);
+        fd.append('admin_password', adminPassword);
+        const result = await request('/v1/plugins/upload', { method: 'POST', body: fd });
+        const failure = actionFailure(result);
+        if (failure) throw new Error(failure);
+        toastSuccess(`已上传并加载 ${result.plugin?.name || file.name}`);
       }
-    } catch (err) {
-      console.error(err);
-      toastError(pendingAction.type === 'upload' ? '上传失败（网络错误）' : '卸载失败（网络错误）');
-    } finally {
-      setConfirmSubmitting(false);
-      setUploading(false);
+      close();
+      await refresh();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : '操作失败');
+      setAdminPassword('');
+      setSubmitting(false);
     }
-  };
-
-  const handleLoadAll = async () => {
-    await callAction('/v1/plugins/load-all', { method: 'POST' }, '已触发重新加载所有插件');
-  };
-
-  // 解析 extensions 获取拦截器类型列表
-  const getInterceptorTypes = (ext: unknown): string[] => {
-    if (!ext || !Array.isArray(ext)) return [];
-    return ext.map((item) => {
-      const e = String(item);
-      if (e.includes('request')) return '请求拦截';
-      if (e.includes('response')) return '响应拦截';
-      return e;
-    });
-  };
-
-  if (loading) {
-    return (
-      <div className="flex flex-col items-center justify-center h-full text-muted-foreground">
-        <RefreshCw className="w-8 h-8 animate-spin mb-4" />
-        <p>加载插件系统中...</p>
-      </div>
-    );
   }
 
-  return (
-    <div className="space-y-6 animate-in fade-in duration-500 font-sans max-w-6xl mx-auto pb-12">
-      {/* Header */}
-      <div className="flex flex-col sm:flex-row sm:items-end sm:justify-between gap-4 border-b border-border pb-6">
-        <div>
-          <h1 className="text-3xl font-bold tracking-tight text-foreground flex items-center gap-2">
-            <Puzzle className="w-7 h-7 text-primary" /> 插件管理
-          </h1>
-          <p className="text-muted-foreground mt-1">
-            上传/启用/禁用/重载/卸载后端插件（支持 <code className="bg-muted px-1 py-0.5 rounded">.py</code> /{' '}
-            <code className="bg-muted px-1 py-0.5 rounded">.zip</code>）。
-          </p>
-        </div>
+  return <Dialog.Root open onOpenChange={open => { if (!open && !submitting) close(); }}>
+    <Dialog.Portal>
+      <Dialog.Overlay className="pl-overlay" />
+      <Dialog.Content className="pl-dialog">
+        <div className="pl-heading"><Dialog.Title>{info ? '插件系统信息' : uploading ? '上传插件' : '卸载插件'}</Dialog.Title>
+          <Dialog.Close className="pl-icon" disabled={submitting} aria-label="关闭"><X /></Dialog.Close></div>
+        {info ? <>
+          {system ? <dl><dt>初始化状态</dt><dd>{system.initialized ? '已初始化' : '未初始化'}</dd>
+            <dt>插件目录</dt><dd>{system.loader?.plugin_dirs?.join('、') || '—'}</dd>
+            <dt>插件数量</dt><dd>{plugins.length}</dd></dl> : !error && <p>正在读取插件系统信息…</p>}
+          <Dialog.Description>全局开关控制插件是否加载。禁用会保留文件，服务重启后可能重新加载。参数由渠道和密钥分别设置。</Dialog.Description>
+        </> : <form onSubmit={submit}>
+          {uploading && <>
+            <input hidden type="file" ref={picker} accept=".py,.zip" disabled={submitting}
+              onChange={e => { if (e.target.files?.length) selectFile(e.target.files); e.target.value = ''; }} />
+            <button type="button" className="pl-drop" disabled={submitting} onClick={() => picker.current?.click()}
+              onDragOver={e => e.preventDefault()} onDrop={e => { e.preventDefault(); if (!submitting) selectFile(e.dataTransfer.files); }}>
+              {file ? <FileCode2 /> : <Upload />}<strong>{file?.name || '点击选择或拖入插件文件'}</strong>
+              <small>{file ? `${(file.size / 1024).toFixed(1)} KiB · 点击重新选择` : '.py 或 .zip，最大 16 MiB'}</small>
+            </button>
+          </>}
+          <Dialog.Description>{panel.type === 'uninstall' ? `确定卸载并删除插件 “${panel.name}” 的文件吗？如需保留文件，请使用禁用开关。`
+            : '上传后将覆盖同名文件并在服务进程中运行插件。请确认来源可信。'}</Dialog.Description>
+          <label htmlFor="plugin-admin-password">管理员密码</label>
+          <input id="plugin-admin-password" type="password" autoComplete="current-password" required disabled={submitting}
+            placeholder="请输入管理员登录密码" value={adminPassword} onChange={e => setAdminPassword(e.target.value)} />
+          <div className="pl-buttons"><Dialog.Close type="button" disabled={submitting}>取消</Dialog.Close>
+            <button type="submit" className={uploading ? 'pl-primary' : 'pl-delete'} disabled={submitting || !adminPassword || (uploading && !file)}>
+              {submitting ? '正在处理…' : uploading ? '上传并加载' : '确认卸载'}
+            </button></div>
+        </form>}
+        {error && <p role="alert" className="pl-bad">{error}</p>}
+      </Dialog.Content>
+    </Dialog.Portal>
+  </Dialog.Root>;
+}
 
-        <div className="flex flex-wrap items-center gap-2">
-          <button
-            onClick={fetchAll}
-            className="bg-muted hover:bg-muted/80 text-foreground px-3 py-2 rounded-lg flex items-center gap-2 text-sm font-medium transition-colors"
-          >
-            <RefreshCw className="w-4 h-4" /> 刷新
-          </button>
+export default function Plugins() {
+  const [entries, setEntries] = useState<Plugin[] | null>(null);
+  const [loadError, setLoadError] = useState('');
+  const [refreshing, setRefreshing] = useState(false);
+  const [busy, setBusy] = useState<string[]>([]);
+  const [panel, setPanel] = useState<Panel | null>(null);
+  const [query, setQuery] = useState('');
+  const [status, setStatus] = useState<Status>('全部');
+  const [order, setOrder] = useState<Order>('默认排序');
+  const [expanded, setExpanded] = useState<string[]>([]);
+  const [filtering, setFiltering] = useState(false);
+  const [filters, setFilters] = useState(emptyFilters);
+  const search = useRef<HTMLInputElement>(null);
+  const filterButton = useRef<HTMLButtonElement>(null);
+  const latest = useRef<AbortController | null>(null);
 
-          <button
-            onClick={handleLoadAll}
-            className="bg-primary hover:bg-primary/90 text-primary-foreground px-3 py-2 rounded-lg flex items-center gap-2 text-sm font-medium transition-colors"
-          >
-            <RotateCcw className="w-4 h-4" /> 重新扫描并加载
-          </button>
+  const refresh = useCallback(async () => {
+    latest.current?.abort();
+    const controller = new AbortController();
+    latest.current = controller;
+    const { signal } = controller;
+    try {
+      // 拦截器接口补充余额能力。该接口不可用时仍可管理未注册和加载失败的插件。
+      const [list, registry] = await Promise.all([
+        request('/v1/plugins', { signal }),
+        request('/v1/plugins/interceptors', { signal }).catch(() => null),
+      ]);
+      if (signal.aborted) return;
+      if (!Array.isArray(list.plugins)) throw new Error('插件列表格式错误');
+      const registered: Registered[] = registry?.interceptor_plugins || [];
+      const balance = new Set(registered.filter(p => p.balance_enrichers?.length).map(p => p.plugin_name));
+      const next: Plugin[] = list.plugins.map((p: Parameters<typeof pluginEntry>[0]) => pluginEntry(p, balance.has(p.name)));
+      setEntries(next);
+      setExpanded(prev => prev.filter(name => next.some(p => p.name === name)));
+      setLoadError('');
+    } catch (e) {
+      if (!signal.aborted) setLoadError(e instanceof Error ? e.message : '加载插件列表失败');
+    } finally {
+      if (!signal.aborted) setRefreshing(false);
+    }
+  }, []);
 
-          <button
-            onClick={handleUploadClick}
-            disabled={uploading}
-            className="bg-emerald-600 hover:bg-emerald-600/90 text-white px-3 py-2 rounded-lg flex items-center gap-2 text-sm font-medium transition-colors disabled:opacity-50"
-          >
-            <Upload className="w-4 h-4" /> {uploading ? '上传中...' : '上传插件'}
-          </button>
+  useEffect(() => {
+    void refresh();
+    const shortcut = (event: KeyboardEvent) => {
+      if (event.key !== '/' || event.defaultPrevented || event.isComposing || event.ctrlKey || event.metaKey || event.altKey) return;
+      if (event.target instanceof HTMLElement && event.target.closest('input,textarea,select,[contenteditable],[role=dialog],[role=menu]')) return;
+      event.preventDefault(); search.current?.focus();
+    };
+    document.addEventListener('keydown', shortcut);
+    return () => { latest.current?.abort(); document.removeEventListener('keydown', shortcut); };
+  }, [refresh]);
 
-          <input
-            ref={fileInputRef}
-            type="file"
-            accept=".py,.zip"
-            className="hidden"
-            onChange={(e) => {
-              const f = e.target.files?.[0];
-              e.target.value = '';
-              if (f) requestUploadFile(f);
-            }}
-          />
-        </div>
-      </div>
+  const plugins = entries || [];
+  const enabled = plugins.filter(p => p.status === '已启用').length;
+  const errors = plugins.filter(p => p.status === '异常').length;
+  const { rows, counts } = pluginList(plugins, query, filters, status, order);
+  const filterCount = Object.values(filters).flat().length;
+  const scanning = busy.includes('');
+  function clear(next: Status) {
+    setFilters(emptyFilters); setQuery(''); setStatus(next); setFiltering(false);
+  }
+  async function perform(name: string, op: Operation | 'scan') {
+    if (scanning || busy.includes(name)) return;
+    setBusy(prev => [...prev, name]);
+    try {
+      const data = await request(op === 'scan' ? '/v1/plugins/load-all' : `${endpoint(name)}/${op}`, { method: 'POST' });
+      const failure = actionFailure(data);
+      if (failure) toastError(failure);
+      else toastSuccess(({ scan: '已重新扫描并加载插件', enable: `已启用 ${name}`, disable: `已禁用 ${name}，文件已保留`, reload: `已重载 ${name}` })[op]);
+    } catch (e) { toastError(e); }
+    finally {
+      // 即使重载返回错误，原插件也可能已卸载，仍需重新读取实际状态。
+      await refresh();
+      setBusy(prev => prev.filter(item => item !== name));
+    }
+  }
 
-      {/* Status */}
-      <section className="bg-card border border-border rounded-xl overflow-hidden">
-        <div className="p-4 border-b border-border bg-muted/30 flex items-center gap-2 font-medium text-foreground">
-          <Info className="w-5 h-5 text-blue-500" /> 插件系统状态
-        </div>
-        <div className="p-6 grid grid-cols-1 md:grid-cols-3 gap-4 text-sm">
-          <div className="bg-muted/30 border border-border rounded-lg p-4">
-            <div className="text-muted-foreground">初始化状态</div>
-            <div className="mt-1 font-semibold">
-              {status?.initialized ? '已初始化' : '未初始化'}
-            </div>
-          </div>
-          <div className="bg-muted/30 border border-border rounded-lg p-4">
-            <div className="text-muted-foreground">插件数量</div>
-            <div className="mt-1 font-semibold">
-              {status?.loader?.enabled_plugins ?? 0} / {status?.loader?.total_plugins ?? plugins.length} 已启用
-            </div>
-          </div>
-          <div className="bg-muted/30 border border-border rounded-lg p-4">
-            <div className="text-muted-foreground flex items-center gap-1">
-              <Folder className="w-4 h-4" /> 插件目录
-            </div>
-            <div className="mt-1 font-mono text-xs break-all">
-              {(status?.loader?.plugin_dirs || ['plugins']).join(', ')}
-            </div>
-          </div>
-        </div>
-      </section>
-
-      {/* Search */}
-      <div className="flex items-center gap-2">
-        <div className="relative flex-1">
-          <Search className="w-4 h-4 text-muted-foreground absolute left-3 top-1/2 -translate-y-1/2" />
-          <input
-            value={search}
-            onChange={e => setSearch(e.target.value)}
-            placeholder="搜索插件：名称/版本/作者/描述/标签..."
-            className="w-full bg-background border border-border rounded-lg pl-9 pr-3 py-2 text-sm text-foreground"
-          />
-        </div>
-        <div className="text-xs text-muted-foreground whitespace-nowrap">
-          共 {filtered.length} 个
-        </div>
-      </div>
-
-      {/* Plugin List */}
-      <section className="space-y-3">
-        {filtered.length === 0 ? (
-          <div className="bg-card border border-border rounded-xl p-8 text-center text-muted-foreground">
-            <p>暂无插件</p>
-            <p className="text-xs mt-2">
-              你可以点击右上角"上传插件"上传 <code className="bg-muted px-1 py-0.5 rounded">.py</code> 或{' '}
-              <code className="bg-muted px-1 py-0.5 rounded">.zip</code>。
-            </p>
-          </div>
-        ) : (
-          filtered.map((p) => {
-            const hasError = !!p.error;
-            const isExpanded = expanded.has(p.name);
-            const tags = p.metadata?.tags || [];
-            const category = p.metadata?.category;
-            const paramsHint = p.metadata?.params_hint;
-            const providerConfig = p.metadata?.provider_config;
-            const interceptorTypes = getInterceptorTypes(p.extensions);
-            const hasDetails = !!(p.description || paramsHint || providerConfig || p.path || p.author || p.loaded_at || hasError || interceptorTypes.length);
-
-            return (
-              <div
-                key={p.name}
-                className={`bg-card border rounded-xl overflow-hidden transition-colors ${
-                  p.enabled
-                    ? 'border-emerald-500/30'
-                    : hasError
-                    ? 'border-destructive/30'
-                    : 'border-border'
-                }`}
-              >
-                {/* Card Header — always visible */}
-                <div
-                  className="p-4 flex items-start gap-3 cursor-pointer select-none hover:bg-muted/20 transition-colors"
-                  onClick={() => hasDetails && toggleExpand(p.name)}
-                >
-                  {/* Expand icon */}
-                  <div className="text-muted-foreground flex-shrink-0 mt-0.5">
-                    {hasDetails ? (
-                      isExpanded ? <ChevronDown className="w-4 h-4" /> : <ChevronRight className="w-4 h-4" />
-                    ) : (
-                      <div className="w-4" />
-                    )}
-                  </div>
-
-                  {/* Info */}
-                  <div className="flex-1 min-w-0">
-                    <div className="flex items-center gap-2 flex-wrap">
-                      <span className="font-semibold text-foreground">{p.name}</span>
-                      {p.version && (
-                        <span className="text-xs bg-muted text-muted-foreground px-2 py-0.5 rounded font-mono">v{p.version}</span>
-                      )}
-                      <span
-                        className={`text-xs px-2 py-0.5 rounded font-medium ${
-                          p.enabled
-                            ? 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400'
-                            : 'bg-muted text-muted-foreground'
-                        }`}
-                      >
-                        {p.enabled ? '已启用' : '已禁用'}
-                      </span>
-                      {p.source && (
-                        <span className="text-xs bg-blue-500/10 text-blue-600 dark:text-blue-400 px-2 py-0.5 rounded">
-                          {p.source}
-                        </span>
-                      )}
-                      {hasError && (
-                        <span className="text-xs bg-destructive/10 text-destructive px-2 py-0.5 rounded flex items-center gap-1">
-                          <AlertTriangle className="w-3.5 h-3.5" /> 加载失败
-                        </span>
-                      )}
-                    </div>
-
-                    {/* Description — visible in collapsed state */}
-                    {p.description && (
-                      <p className={`text-sm text-muted-foreground mt-1.5 ${isExpanded ? '' : 'line-clamp-2'}`}>
-                        {p.description}
-                      </p>
-                    )}
-
-                    {/* Tags + interceptor types — visible in collapsed state */}
-                    {(tags.length > 0 || category || interceptorTypes.length > 0) && (
-                      <div className="flex items-center gap-1.5 mt-2 flex-wrap">
-                        {tags.map(tag => (
-                          <span
-                            key={tag}
-                            className="text-[10px] px-2 py-0.5 rounded-full font-mono bg-blue-500/10 text-blue-600 dark:text-blue-400"
-                          >
-                            {tag}
-                          </span>
-                        ))}
-                        {category && (
-                          <span className="text-[10px] px-2 py-0.5 rounded-full font-mono bg-amber-500/10 text-amber-600 dark:text-amber-400">
-                            {category}
-                          </span>
-                        )}
-                        {interceptorTypes.map((t, i) => (
-                          <span
-                            key={i}
-                            className="text-[10px] px-2 py-0.5 rounded-full font-mono bg-purple-500/10 text-purple-600 dark:text-purple-400 flex items-center gap-0.5"
-                          >
-                            <Zap className="w-2.5 h-2.5" /> {t}
-                          </span>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-
-                  {/* Actions */}
-                  <div className="flex flex-wrap gap-1.5 flex-shrink-0" onClick={e => e.stopPropagation()}>
-                    {p.enabled ? (
-                      <button
-                        onClick={() =>
-                          callAction(`/v1/plugins/${encodeURIComponent(p.name)}/disable`, { method: 'POST' }, `已禁用 ${p.name}`)
-                        }
-                        className="bg-muted hover:bg-muted/80 text-foreground px-2.5 py-1.5 rounded-lg flex items-center gap-1.5 text-xs font-medium transition-colors"
-                      >
-                        <PowerOff className="w-3.5 h-3.5" /> 禁用
-                      </button>
-                    ) : (
-                      <button
-                        onClick={() =>
-                          callAction(`/v1/plugins/${encodeURIComponent(p.name)}/enable`, { method: 'POST' }, `已启用 ${p.name}`)
-                        }
-                        className="bg-emerald-600 hover:bg-emerald-600/90 text-white px-2.5 py-1.5 rounded-lg flex items-center gap-1.5 text-xs font-medium transition-colors"
-                      >
-                        <Power className="w-3.5 h-3.5" /> 启用
-                      </button>
-                    )}
-
-                    <button
-                      onClick={() =>
-                        callAction(`/v1/plugins/${encodeURIComponent(p.name)}/reload`, { method: 'POST' }, `已重载 ${p.name}`)
-                      }
-                      className="bg-primary hover:bg-primary/90 text-primary-foreground px-2.5 py-1.5 rounded-lg flex items-center gap-1.5 text-xs font-medium transition-colors"
-                    >
-                      <RotateCcw className="w-3.5 h-3.5" /> 重载
-                    </button>
-
-                    <button
-                      onClick={() => requestUninstallPlugin(p.name)}
-                      className="bg-destructive hover:bg-destructive/90 text-destructive-foreground px-2.5 py-1.5 rounded-lg flex items-center gap-1.5 text-xs font-medium transition-colors"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" /> 卸载
-                    </button>
-                  </div>
-                </div>
-
-                {/* Expanded Details */}
-                {isExpanded && (
-                  <div className="border-t border-border bg-muted/10 px-4 pb-4 pt-3 ml-7 space-y-4">
-                    {/* params_hint */}
-                    {paramsHint && (
-                      <div>
-                        <div className="text-xs font-semibold text-muted-foreground uppercase tracking-wider mb-2 flex items-center gap-1.5">
-                          <Settings2 className="w-3.5 h-3.5" /> 插件参数
-                        </div>
-                        <div className="bg-background border border-border rounded-lg p-3 font-mono text-xs text-foreground leading-relaxed">
-                          {paramsHint}
-                        </div>
-                      </div>
-                    )}
-
-                    {/* provider_config */}
-                    {providerConfig && (
-                      <div>
-                        <div className="text-xs font-semibold text-muted-foreground uppercase tracking-wider mb-2 flex items-center gap-1.5">
-                          <Code2 className="w-3.5 h-3.5" /> 渠道级配置
-                          {providerConfig.title && (
-                            <span className="font-normal normal-case tracking-normal">— {providerConfig.title}</span>
-                          )}
-                        </div>
-                        {providerConfig.description && (
-                          <p className="text-xs text-muted-foreground mb-2">{providerConfig.description}</p>
-                        )}
-                        <div className="space-y-2">
-                          <div className="flex items-center gap-2 text-xs text-muted-foreground">
-                            <Tag className="w-3 h-3" />
-                            <span>配置 key: <code className="bg-muted px-1.5 py-0.5 rounded text-foreground font-mono">{providerConfig.key}</code></span>
-                            <span className="text-muted-foreground/60">·</span>
-                            <span>类型: <code className="bg-muted px-1.5 py-0.5 rounded text-foreground font-mono">{providerConfig.type || 'json'}</code></span>
-                          </div>
-                          {providerConfig.example != null && (
-                            <div>
-                              <div className="text-[10px] text-muted-foreground mb-1 flex items-center gap-1">
-                                <FileText className="w-3 h-3" /> 配置示例
-                              </div>
-                              <pre className="bg-background border border-border rounded-lg p-3 text-xs font-mono text-foreground overflow-x-auto max-h-48 overflow-y-auto leading-relaxed">
-                                {typeof providerConfig.example === 'string'
-                                  ? providerConfig.example
-                                  : JSON.stringify(providerConfig.example, null, 2)}
-                              </pre>
-                            </div>
-                          )}
-                        </div>
-                      </div>
-                    )}
-
-                    {/* Extensions */}
-                    {p.extensions && Array.isArray(p.extensions) && p.extensions.length > 0 && (
-                      <div>
-                        <div className="text-xs font-semibold text-muted-foreground uppercase tracking-wider mb-2 flex items-center gap-1.5">
-                          <Zap className="w-3.5 h-3.5" /> 注册的扩展点
-                        </div>
-                        <div className="flex flex-wrap gap-1.5">
-                          {p.extensions.map((ext: string, i: number) => (
-                            <code
-                              key={i}
-                              className="text-[11px] bg-background border border-border px-2 py-1 rounded font-mono text-foreground"
-                            >
-                              {ext}
-                            </code>
-                          ))}
-                        </div>
-                      </div>
-                    )}
-
-                    {/* Meta info */}
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs text-muted-foreground">
-                      {p.author && (
-                        <div className="bg-background border border-border rounded-lg p-2.5">
-                          <span className="font-medium text-foreground">作者</span>
-                          <div className="mt-0.5">{p.author}</div>
-                        </div>
-                      )}
-                      {p.path && (
-                        <div className="bg-background border border-border rounded-lg p-2.5">
-                          <span className="font-medium text-foreground">文件路径</span>
-                          <div className="mt-0.5 font-mono break-all">{p.path}</div>
-                        </div>
-                      )}
-                      {p.loaded_at && (
-                        <div className="bg-background border border-border rounded-lg p-2.5">
-                          <span className="font-medium text-foreground">加载时间</span>
-                          <div className="mt-0.5">{p.loaded_at}</div>
-                        </div>
-                      )}
-                      {p.dependencies && Array.isArray(p.dependencies) && p.dependencies.length > 0 && (
-                        <div className="bg-background border border-border rounded-lg p-2.5">
-                          <span className="font-medium text-foreground">依赖</span>
-                          <div className="mt-0.5 font-mono">{p.dependencies.join(', ')}</div>
-                        </div>
-                      )}
-                    </div>
-
-                    {/* Error */}
-                    {hasError && (
-                      <div className="bg-destructive/5 border border-destructive/20 rounded-lg p-3">
-                        <div className="text-xs font-semibold text-destructive flex items-center gap-1.5 mb-1">
-                          <AlertTriangle className="w-3.5 h-3.5" /> 加载错误
-                        </div>
-                        <pre className="text-xs text-destructive font-mono whitespace-pre-wrap break-words">
-                          {p.error}
-                        </pre>
-                      </div>
-                    )}
-                  </div>
-                )}
-              </div>
-            );
-          })
-        )}
-      </section>
-
-      {/* Tips */}
-      <section className="bg-muted/30 border border-border rounded-xl p-4 text-sm text-muted-foreground">
-        <div className="font-medium text-foreground mb-2">提示</div>
-        <ul className="list-disc pl-5 space-y-1">
-          <li>上传插件与卸载插件需要再次验证管理员登录密码，验证通过后才会写入或删除 <code className="bg-muted px-1 py-0.5 rounded">plugins/</code> 目录文件。</li>
-          <li>你也可以把插件文件直接放到服务器的 <code className="bg-muted px-1 py-0.5 rounded">plugins/</code> 目录，然后点"重新扫描并加载"。</li>
-          <li>禁用=卸载（保留文件）；卸载=卸载并删除文件。</li>
-          <li>点击插件卡片可展开查看详细参数说明、配置示例和扩展点信息。</li>
-        </ul>
-      </section>
-
-      {/* Administrator Password Confirmation Dialog */}
-      <Dialog.Root
-        open={Boolean(pendingAction)}
-        onOpenChange={(open) => {
-          if (!open) closePasswordDialog();
-        }}
-      >
-        <Dialog.Portal>
-          <Dialog.Overlay className="fixed inset-0 bg-black/60 z-40" />
-          <Dialog.Content className="fixed left-1/2 top-1/2 z-50 w-[min(92vw,420px)] -translate-x-1/2 -translate-y-1/2 rounded-xl border border-border bg-background p-5 shadow-2xl">
-            <div className="flex items-start justify-between gap-3">
-              <div className="flex items-center gap-2 text-foreground font-semibold">
-                <Lock className="w-4 h-4 text-primary" />
-                <Dialog.Title className="text-base">验证管理员密码</Dialog.Title>
-              </div>
-              <Dialog.Close
-                disabled={confirmSubmitting}
-                className="rounded-md p-1 text-muted-foreground hover:text-foreground hover:bg-muted transition-colors disabled:opacity-50"
-              >
-                <X className="w-4 h-4" />
-              </Dialog.Close>
-            </div>
-
-            <Dialog.Description className="text-xs text-muted-foreground mt-2 leading-relaxed">
-              {pendingAction?.type === 'upload'
-                ? `准备上传并加载插件 "${pendingAction.file.name}"。请输入管理员登录密码确认该操作。`
-                : pendingAction?.type === 'uninstall'
-                ? `确定要卸载并删除插件 "${pendingAction.pluginName}" 吗？请输入管理员登录密码确认删除（entry_point 插件无法在此删除）。`
-                : ''}
-            </Dialog.Description>
-
-            <form onSubmit={handleConfirmProtectedAction} className="mt-4 space-y-4">
-              <div>
-                <label htmlFor="plugin-admin-password" className="block text-xs font-medium text-foreground mb-1.5">
-                  管理员密码
-                </label>
-                <input
-                  id="plugin-admin-password"
-                  type="password"
-                  autoComplete="current-password"
-                  autoFocus
-                  value={adminPassword}
-                  onChange={(e) => setAdminPassword(e.target.value)}
-                  placeholder="请输入管理员登录密码"
-                  disabled={confirmSubmitting}
-                  className="w-full bg-background border border-border rounded-lg px-3 py-2 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-primary/40"
-                />
-              </div>
-
-              <div className="flex items-center justify-end gap-2">
-                <button
-                  type="button"
-                  onClick={closePasswordDialog}
-                  disabled={confirmSubmitting}
-                  className="bg-muted hover:bg-muted/80 text-foreground px-3 py-2 rounded-lg text-sm font-medium transition-colors disabled:opacity-50"
-                >
-                  取消
-                </button>
-                <button
-                  type="submit"
-                  disabled={confirmSubmitting || !adminPassword}
-                  className={`px-3.5 py-2 rounded-lg text-sm font-medium transition-colors disabled:opacity-50 ${
-                    pendingAction?.type === 'uninstall'
-                      ? 'bg-destructive hover:bg-destructive/90 text-destructive-foreground'
-                      : 'bg-emerald-600 hover:bg-emerald-600/90 text-white'
-                  }`}
-                >
-                  {confirmSubmitting
-                    ? pendingAction?.type === 'uninstall'
-                      ? '卸载中...'
-                      : '上传中...'
-                    : pendingAction?.type === 'uninstall'
-                    ? '确认卸载'
-                    : '确认上传'}
-                </button>
-              </div>
-            </form>
-          </Dialog.Content>
-        </Dialog.Portal>
-      </Dialog.Root>
+  const tools = <>
+    <div className="pl-search"><Search />
+      <input ref={search} type="search" value={query} aria-label="搜索插件" placeholder="搜索插件名称、描述、参数…"
+        onChange={e => setQuery(e.target.value)} onKeyDown={e => { if (e.key === 'Escape') setQuery(''); }} />
+      {query ? <button className="pl-icon" aria-label="清除搜索" onClick={() => { setQuery(''); search.current?.focus(); }}><X /></button> : <kbd>/</kbd>}
     </div>
-  );
+    <button ref={filterButton} className="pl-filter" data-plane-active={filtering || undefined} aria-expanded={filtering}
+      aria-controls={filtering ? 'plugin-filters' : undefined} onClick={() => setFiltering(!filtering)}>
+      <SlidersHorizontal />筛选<ChevronDown />{!!filterCount && <b>{filterCount}</b>}
+    </button>
+  </>;
+  const tabs = <>
+    {statuses.map(s => <button key={s} aria-pressed={status === s} data-plane-active={status === s || undefined} onClick={() => setStatus(s)}>
+      {s}<span className={s === '异常' && counts[s] ? 'pl-bad' : ''}>{counts[s]}</span>
+    </button>)}
+    <Menu.Root>
+      <Menu.Trigger className="pl-sort" aria-label={`插件排序，${order}`}><ArrowUpDown /><span>{order}</span><ChevronDown /></Menu.Trigger>
+      <Menu.Portal><Menu.Content className="pl-menu" align="end" sideOffset={4} collisionPadding={8}>
+        {orders.map(value => <Menu.Item key={value} onSelect={() => setOrder(value)}>{order === value ? <Check /> : <ArrowUpDown />}{value}</Menu.Item>)}
+      </Menu.Content></Menu.Portal>
+    </Menu.Root>
+  </>;
+  return <div className="plugins-page">
+    <header className="pl-header">
+      <div><h1 className="hidden md:block">插件管理</h1>
+        <div className="pl-summary">{entries ? <span>已启用 <b>{enabled}</b> / {plugins.length}</span> : <span>插件列表</span>}
+          {!!errors && <button className="pl-bad" onClick={() => clear('异常')}><AlertCircle />{errors} 个异常</button>}
+        </div>
+      </div>
+      <div className="pl-actions">
+        <button className="pl-icon" aria-label="刷新列表" title="刷新列表" disabled={refreshing || scanning} onClick={() => { setRefreshing(true); void refresh(); }}>
+          <RefreshCw className={refreshing || scanning ? 'animate-spin' : ''} />
+        </button>
+        <button className="pl-primary" aria-label="上传插件" disabled={!!busy.length} onClick={() => setPanel({ type: 'upload' })}><Upload /><span>上传<span>插件</span></span></button>
+        <More label="更多操作">
+          <Menu.Item disabled={!!busy.length} onSelect={() => perform('', 'scan')}><ScanLine />重新扫描并加载</Menu.Item>
+          <Menu.Item onSelect={() => setPanel({ type: 'info' })}><Info />插件系统信息</Menu.Item>
+        </More>
+      </div>
+    </header>
+    <PlaneUnion className="pl-tools" header={tools} notch={filtering && filterCount ? 22 : 0}>
+      {filtering && <div id="plugin-filters" className="pl-filters" onKeyDown={e => {
+        if (e.key === 'Escape') { setFiltering(false); filterButton.current?.focus(); }
+      }}>
+        {(Object.keys(facets) as (keyof Filters)[]).map(group => <div key={group} role="group" aria-label={group}>
+          <span>{group}</span><div>{['全部', ...facets[group]].map((item, index) => {
+            const current = filters[group];
+            const selected = index ? current.includes(item) : !current.length;
+            return <button key={item} aria-pressed={selected} onClick={() => setFilters({ ...filters,
+              [group]: !index ? [] : selected ? current.filter(value => value !== item) : [...current, item],
+            })}>{item}</button>;
+          })}</div>
+        </div>)}
+        <div className="pl-filter-footer">符合条件的插件共 {rows.length} 个<button className="pl-link" onClick={() => setFilters(emptyFilters)}><RotateCcw />重置筛选</button></div>
+      </div>}
+    </PlaneUnion>
+    {loadError && <div role="alert" className="pl-bad">{entries ? '刷新失败，仍显示上次结果。' : '加载失败。'}{loadError}
+      <button className="pl-link" onClick={refresh}>重试</button></div>}
+    <PlaneUnion className="pl-table" header={tabs} animate>
+      <div className="pl-columns"><span>插件名称<span>作用阶段 / 能力</span></span><span>全局启用</span><span>操作</span></div>
+      {!entries ? !loadError && <div className="pl-empty" role="status"><Loader2 className="animate-spin" />正在加载插件…</div>
+        : !rows.length ? <div className="pl-empty"><Package />{plugins.length ? '没有符合条件的插件' : '尚未安装插件'}
+          {!!plugins.length && <button className="pl-link" onClick={() => clear('全部')}>清除搜索与筛选</button>}
+        </div> : rows.map(p => <PluginRow key={p.name} p={p} open={expanded.includes(p.name)} busy={scanning || busy.includes(p.name)}
+          toggle={() => setExpanded(prev => prev.includes(p.name) ? prev.filter(name => name !== p.name) : [...prev, p.name])}
+          perform={op => perform(p.name, op)} uninstall={() => setPanel({ type: 'uninstall', name: p.name })} />)}
+    </PlaneUnion>
+    {panel && <PluginDialog panel={panel} plugins={plugins} refresh={refresh} close={() => setPanel(null)} />}
+  </div>;
 }

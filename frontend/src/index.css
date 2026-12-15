@@ -4,6 +4,10 @@
 
 @layer base {
   :root {
+    /* 修改原因：圆角原本用单个 --radius 配合 calc 派生，实际产生了 4px 到 16px 共四档不同半径。
+     * 修改方式：改为布尔平面几何令牌三档，并由 tailwind.config.js 的 borderRadius 统一映射。
+     * 目的：全站圆弧只属于同一家族，不再出现大圆角小卡片与小圆角按钮并置。 */
+    --r: 10px;
     --box-r: 10px;   /* 卡片、容器、抽屉、弹窗 */
     --ctrl-r: 6px;   /* 输入框、按钮、分段器 */
     --sub-r: 4px;    /* 标签、角标、行内小件、代码块 */
@@ -30,13 +34,19 @@
     --border: 240 5.9% 90%;
     --input: 240 5.9% 90%;
     --ring: 221.2 83.2% 53.3%;
-    --radius: 0.75rem;
 
+    /* 修改原因：浅色模式下卡片和页面底色同为纯白，层级只能靠描边表达。
+     * 修改方式：新增底板(void) / 主表面(surface) / 凹槽(surface-inset) 三档明度与两档边线。
+     * 目的：页面逐个改造时可以直接用明度区分层级，减少框套框。原有 shadcn 变量保持不变。 */
     --void: 220 14% 96%;
     --surface: 0 0% 100%;
     --surface-inset: 220 14% 95%;
     --edge: 220 13% 87%;
     --edge-subtle: 220 14% 92%;
+    --switch-off: #748195;
+    --switch-on: #2563eb;
+    --switch-rail-off: #bdc6d3;
+    --switch-rail-on: #96b9fa;
   }
 
   .dark {
@@ -57,8 +67,10 @@
     --accent-foreground: 0 0% 98%;
     --destructive: 0 62.8% 30.6%;
     --destructive-foreground: 0 0% 98%;
-    --border: 240 3.7% 15.9%;
-    --input: 240 3.7% 15.9%;
+    /* 修改原因：暗色模式下 --border 与 --muted/--secondary 完全同色，填充块上的描边不可见。
+     * 修改方式：边线提亮一档，与填充色拉开。 */
+    --border: 240 4% 20%;
+    --input: 240 4% 20%;
     --ring: 240 4.9% 83.9%;
 
     --void: 240 10% 3.9%;
@@ -66,6 +78,10 @@
     --surface-inset: 240 8% 6.5%;
     --edge: 240 4% 20%;
     --edge-subtle: 240 5% 14%;
+    --switch-off: #99a7b9;
+    --switch-on: #74a9ff;
+    --switch-rail-off: #576273;
+    --switch-rail-on: #3e6198;
   }
 }
 
@@ -95,4 +111,55 @@
   .dark input:-webkit-autofill {
     -webkit-text-fill-color: hsl(var(--foreground));
   }
+}
+
+/* 布尔减法开关：原生按钮和 Radix 共用 aria-checked，不另存动画状态。 */
+.plane-switch {
+  --switch-r: 8px;
+  position: relative;
+  flex: none;
+  width: 40px;
+  height: 32px;
+  padding: 0;
+  border-radius: var(--ctrl-r);
+  touch-action: manipulation;
+}
+.plane-switch-small { --switch-r: 6px; width: 28px; height: 28px; }
+.plane-switch:disabled { opacity: .45; cursor: not-allowed; }
+.plane-switch:focus-visible { outline: 2px solid var(--switch-on); outline-offset: -2px; }
+.plane-switch:enabled:hover { background-color: hsl(var(--foreground) / .05); }
+.plane-switch::before, .plane-switch > span {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  pointer-events: none;
+}
+.plane-switch::before {
+  content: '';
+  width: calc(4 * var(--switch-r));
+  height: var(--switch-r);
+  transform: translate(-50%, -50%);
+  border-radius: var(--notch-r);
+  background: var(--switch-rail-off);
+  /* 遮罩宽度是轨道的两倍，75% → 25% 让圆心从轨道的 1/4 移到 3/4。
+     半径比滑块大 2px，透明缝隙始终透出所在行的底色。 */
+  mask: radial-gradient(circle, transparent calc(var(--switch-r) + 1.5px), #000 calc(var(--switch-r) + 2.5px)) 75% center / 200% 100% no-repeat;
+}
+.plane-switch > span {
+  width: calc(2 * var(--switch-r));
+  height: calc(2 * var(--switch-r));
+  border-radius: 50%;
+  background: var(--switch-off);
+  transform: translate(-100%, -50%);
+}
+.plane-switch[aria-checked=true]::before { background: var(--switch-rail-on); mask-position: 25% center; }
+.plane-switch[aria-checked=true] > span { background: var(--switch-on); transform: translate(0, -50%); }
+@media (prefers-reduced-motion: no-preference) {
+  .plane-switch::before, .plane-switch > span {
+    transition: mask-position .18s ease-in-out, transform .18s ease-in-out, background-color .18s ease-in-out;
+  }
+}
+@media (forced-colors: active) {
+  .plane-switch::before, .plane-switch > span { forced-color-adjust: none; background: ButtonText; }
+  .plane-switch[aria-checked=true]::before, .plane-switch[aria-checked=true] > span { background: Highlight; }
 }

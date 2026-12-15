@@ -1,392 +1,391 @@
-import { useEffect, useState, useMemo } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  Activity, Cpu, Zap, BarChart3, AlertCircle, CheckCircle2,
-  RefreshCw, Server, ChevronDown, ChevronUp, DollarSign, Search, X
+  Activity, AlertCircle, CheckCircle2, ChevronDown, DollarSign, Filter,
+  Gauge, RefreshCw, Server, X, Zap,
 } from 'lucide-react';
 import { useAuthStore } from '../store/authStore';
 import { apiFetch } from '../lib/api';
+import { paintShell, pathCornerNotch, pathTabUnion, readRadii, relRect } from '../lib/booleanPlane';
 import {
-  BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, Cell,
-  PieChart, Pie, Legend, LineChart, Line, CartesianGrid
-} from 'recharts';
+  DETAILS, EMPTY_METRICS, METRICS, PALETTE, TIME_RANGES, formatCompact, formatCost, formatPct,
+  arcPath, formatFull, formatSeconds, formatSpeed, formatTokens, formatWindow, sparkline, statusOf, sumRows,
+} from './dashboard/model';
+import type {
+  DashboardMetrics, DashboardPayload, DetailKey, DistKey, MetricKey,
+} from './dashboard/model';
+import { chartTitle, drawMainChart, type RequestMode, type TokenMode } from './dashboard/charts';
+import './Dashboard.css';
 
-interface StatData {
-  time_range: string;
-  channel_success_rates: { provider: string; success_rate: number; total_requests: number }[];
-  model_request_counts: { model: string; count: number }[];
-  endpoint_request_counts: { endpoint: string; count: number }[];
+interface FilterState {
+  providers: string[];
+  models: string[];
+  keys: string[];
+  start: string;
+  end: string;
 }
 
-interface AnalysisEntry {
-  provider: string;
-  model: string;
-  request_count: number;
-  total_prompt_tokens: number;
-  total_completion_tokens: number;
-  total_tokens: number;
-  recorded_cost: number;
-}
+const EMPTY_FILTER: FilterState = { providers: [], models: [], keys: [], start: '', end: '' };
 
-const TIME_RANGES = [
-  { label: '1 小时', value: 1 },
-  { label: '6 小时', value: 6 },
-  { label: '24 小时', value: 24 },
-  { label: '7 天', value: 168 },
-  { label: '30 天', value: 720 }
-];
+const ICONS: Record<string, typeof Zap> = { token: Zap, requests: Activity, speed: Gauge, cost: DollarSign };
 
-const CHART_COLORS = [
-  'hsl(var(--primary))',
-  'hsl(var(--ring))',
-  'hsl(160 84% 39%)',
-  'hsl(38 92% 50%)',
-  'hsl(var(--destructive))',
-  'hsl(var(--secondary-foreground))'
-];
-
-const AXIS_COLOR = 'hsl(var(--muted-foreground))';
-const SUCCESS_COLOR = 'hsl(160 84% 39%)';
-const WARNING_COLOR = 'hsl(38 92% 50%)';
-const ERROR_COLOR = 'hsl(var(--destructive))';
-
-const LINE_COLORS = [
-  '#3b82f6', '#ef4444', '#22c55e', '#f59e0b',
-  '#8b5cf6', '#ec4899', '#06b6d4', '#84cc16',
-];
-
-const formatCompact = (n: number) => {
-  if (n >= 1_000_000_000) return `${(n / 1_000_000_000).toFixed(1)}B`;
-  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
-  if (n >= 10_000) return `${(n / 1_000).toFixed(1)}K`;
-  return n.toLocaleString();
+const METRIC_LABELS: Record<MetricKey, string> = {
+  token: 'Token 消耗',
+  requests: '请求与成功率',
+  speed: '速度与缓存',
+  cost: '费用支出',
 };
 
-const formatTokens = (n: number) => {
-  if (n >= 1_000_000_000) return `${(n / 1_000_000_000).toFixed(1)}B`;
-  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
-  if (n >= 1_000) return `${(n / 1_000).toFixed(1)}K`;
-  return n.toString();
-};
+/** 把本地 datetime-local 值转成 ISO；空值不参与筛选 */
+const toIso = (value: string): string | null => (value ? new Date(value).toISOString() : null);
 
-const formatCost = (n: number) => {
-  if (n === 0) return '$0.00';
-  if (n >= 1) return `$${n.toFixed(2)}`;
-  if (n >= 0.01) return `$${n.toFixed(4)}`;
-  return `$${n.toFixed(6)}`;
-};
-
-/** 多选下拉组件 */
-function MultiSelect({
-  label,
-  options,
-  selected,
-  onChange,
-  placeholder,
-}: {
-  label: string;
-  options: string[];
-  selected: string[];
-  onChange: (val: string[]) => void;
-  placeholder: string;
-}) {
-  const toggle = (val: string) => {
-    if (selected.includes(val)) {
-      onChange(selected.filter(v => v !== val));
-    } else {
-      onChange([...selected, val]);
-    }
-  };
-
-  return (
-    <div>
-      <div className="flex items-center justify-between mb-1.5">
-        <label className="text-xs font-medium text-muted-foreground">{label}</label>
-        <div className="flex items-center gap-2">
-          {options.length > 0 && (
-            <button
-              type="button"
-              onClick={() => onChange(selected.length === options.length ? [] : [...options])}
-              className="text-xs text-primary hover:underline"
-            >
-              {selected.length === options.length ? '清除' : '全选'}
-            </button>
-          )}
-          {selected.length > 0 && selected.length < options.length && (
-            <button
-              type="button"
-              onClick={() => onChange([])}
-              className="text-xs text-muted-foreground hover:text-foreground"
-            >
-              清除
-            </button>
-          )}
-        </div>
-      </div>
-      <div className="flex flex-wrap gap-1.5 p-2 bg-background border border-border rounded-lg min-h-[36px] max-h-32 overflow-y-auto">
-        {options.length === 0 ? (
-          <span className="text-xs text-muted-foreground py-0.5">{placeholder}</span>
-        ) : (
-          options.map(opt => (
-            <button
-              key={opt}
-              type="button"
-              onClick={() => toggle(opt)}
-              className={`inline-flex items-center gap-1 px-2 py-1 text-xs rounded-md border transition-colors ${
-                selected.includes(opt)
-                  ? 'bg-primary text-primary-foreground border-primary'
-                  : 'bg-muted/50 text-muted-foreground border-border hover:bg-muted hover:text-foreground'
-              }`}
-            >
-              <span className="truncate max-w-[150px]">{opt}</span>
-              {selected.includes(opt) && <X className="w-3 h-3 shrink-0" />}
-            </button>
-          ))
-        )}
-      </div>
-    </div>
-  );
-}
-
-/** UTC 时间字符串转本地时间显示，根据粒度自适应 */
-const formatTimeTick = (utcStr: string, gran?: string) => {
-  try {
-    const s = String(utcStr);
-    // 天粒度：YYYY-MM-DD 格式，不带时区偏移
-    if (gran === 'day' || (s.length <= 10 && /^\d{4}-\d{2}-\d{2}$/.test(s))) {
-      return `${s.slice(5, 7)}/${s.slice(8, 10)}`;
-    }
-    const d = new Date(s.replace(' ', 'T') + 'Z');
-    if (isNaN(d.getTime())) return s;
-    return `${String(d.getMonth() + 1)}/${String(d.getDate())} ${String(d.getHours()).padStart(2,'0')}:00`;
-  } catch {
-    return String(utcStr);
-  }
-};
-
-const formatTimeTooltip = (utcStr: string, gran?: string) => {
-  try {
-    const s = String(utcStr);
-    if (gran === 'day' || (s.length <= 10 && /^\d{4}-\d{2}-\d{2}$/.test(s))) {
-      return s;
-    }
-    const d = new Date(s.replace(' ', 'T') + 'Z');
-    if (isNaN(d.getTime())) return s;
-    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')} ${String(d.getHours()).padStart(2,'0')}:00`;
-  } catch {
-    return String(utcStr);
-  }
+const fmtLastUsed = (value: string | null): string => {
+  if (!value) return '—';
+  const d = new Date(value);
+  if (Number.isNaN(d.getTime())) return value;
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
 };
 
 export default function Dashboard() {
-  const [stats, setStats] = useState<StatData | null>(null);
-  const [totalTokens, setTotalTokens] = useState(0);
-  const [totalCost, setTotalCost] = useState(0);
-  const [loading, setLoading] = useState(true);
-  const [timeRange, setTimeRange] = useState(24);
   const { token } = useAuthStore();
-  const tooltipStyle = {
-    backgroundColor: 'hsl(var(--popover))',
-    borderColor: 'hsl(var(--border))',
-    color: 'hsl(var(--popover-foreground))',
-    borderRadius: '8px'
-  };
+  const rootRef = useRef<HTMLDivElement>(null);
 
-  // 用量分析状态
-  const [analysisOpen, setAnalysisOpen] = useState(true);
-  const [analysisLoading, setAnalysisLoading] = useState(false);
-  const [analysisData, setAnalysisData] = useState<AnalysisEntry[]>([]);
-  const [analysisProviders, setAnalysisProviders] = useState<string[]>([]);
-  const [analysisModels, setAnalysisModels] = useState<string[]>([]);
-  const [analysisStart, setAnalysisStart] = useState('');
-  const [analysisEnd, setAnalysisEnd] = useState('');
-  const [analysisQueried, setAnalysisQueried] = useState(false);
-  const [trendData, setTrendData] = useState<Record<string, string | number>[]>([]);
-  const [trendModelsRaw, setTrendModelsRaw] = useState<string[]>([]);
-  const [tokenBreakdown, setTokenBreakdown] = useState<any[]>([]);
-  const [trendGranularity, setTrendGranularity] = useState<string>('hour');
-  const [trendLoading, setTrendLoading] = useState(false);
+  const [data, setData] = useState<DashboardPayload | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [hours, setHours] = useState(24);
+  const [rangeKey, setRangeKey] = useState(24);
+  const [filters, setFilters] = useState<FilterState>(EMPTY_FILTER);
+  const [filterOpen, setFilterOpen] = useState(false);
+  const [metric, setMetric] = useState<MetricKey>('requests');
+  const [tokenMode, setTokenMode] = useState<TokenMode>('stack');
+  const [requestMode, setRequestMode] = useState<RequestMode>('total');
+  const [detail, setDetail] = useState<DetailKey>('provider_model');
+  const [dist, setDist] = useState<DistKey>('model');
+  const [chartWidth, setChartWidth] = useState(720);
+  const [chartHeight, setChartHeight] = useState(196);
+  // 明细页签横向滚动时页签位置会变，需要重画并集轮廓
+  const [tabScroll, setTabScroll] = useState(0);
+  const tipRef = useRef<HTMLDivElement>(null);
 
-  const fetchData = async () => {
+  const chartRef = useRef<HTMLDivElement>(null);
+  const sideRef = useRef<HTMLDivElement>(null);
+  const filterTabRef = useRef<HTMLButtonElement>(null);
+  const filterBodyRef = useRef<HTMLDivElement>(null);
+  const kpiRef = useRef<HTMLDivElement>(null);
+  const chartPanelRef = useRef<HTMLDivElement>(null);
+  const dTabsRef = useRef<HTMLDivElement>(null);
+  const dBodyRef = useRef<HTMLDivElement>(null);
+  const requestSeq = useRef(0);
+  const geomRef = useRef<ReturnType<typeof drawMainChart>['geom']>(null);
+  const tipBuilderRef = useRef<((i: number) => string) | null>(null);
+
+  const activeFilterCount = filters.providers.length + filters.models.length + filters.keys.length
+    + (filters.start || filters.end ? 1 : 0);
+
+  /** 取数：一次请求拿整页数据，筛选条件全部在后端聚合 */
+  const load = useCallback(async () => {
     if (!token) return;
+    const params = new URLSearchParams();
+    const start = toIso(filters.start);
+    const end = toIso(filters.end);
+    if (start || end) {
+      if (start) params.set('start_datetime', start);
+      if (end) params.set('end_datetime', end);
+    } else {
+      params.set('hours', String(hours));
+    }
+    // 分桶按本地时区对齐，避免小时刻度落在半点
+    params.set('tz_offset_minutes', String(-new Date().getTimezoneOffset()));
+    if (filters.providers.length) params.set('provider', filters.providers.join(','));
+    if (filters.models.length) params.set('model', filters.models.join(','));
+    if (filters.keys.length) params.set('key', filters.keys.join(','));
+
+    // 连续切换筛选时只采用最后一次请求的结果，避免旧响应晚到覆盖新数据
+    const seq = ++requestSeq.current;
     setLoading(true);
     try {
-      const end = new Date();
-      const start = new Date(end.getTime() - timeRange * 60 * 60 * 1000);
-      const tokenUrl = `/v1/token_usage?start_datetime=${encodeURIComponent(start.toISOString())}&end_datetime=${encodeURIComponent(end.toISOString())}`;
-
-      const [statsRes, tokenRes] = await Promise.all([
-        apiFetch(`/v1/stats?hours=${timeRange}`),
-        apiFetch(tokenUrl),
-      ]);
-
-      if (statsRes.ok) {
-        const data = await statsRes.json();
-        setStats(data.stats || data);
-        setTotalCost((data.stats || data).total_cost || 0);
-      }
-
-      if (tokenRes.ok) {
-        const data = await tokenRes.json();
-        const total = data.usage?.reduce((sum: number, item: { total_tokens?: number }) => sum + (item.total_tokens || 0), 0) || 0;
-        setTotalTokens(total);
-      }
+      const res = await apiFetch(`/v1/stats/dashboard?${params}`);
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const payload: DashboardPayload = await res.json();
+      if (seq !== requestSeq.current) return;
+      setData(payload);
+      setError(null);
     } catch (err) {
-      console.error('Failed to fetch stats:', err);
+      if (seq === requestSeq.current) setError(err instanceof Error ? err.message : String(err));
     } finally {
-      setLoading(false);
+      if (seq === requestSeq.current) setLoading(false);
     }
-  };
+  }, [token, hours, filters]);
 
-  const fetchAnalysis = async () => {
-    if (!token) return;
-    setAnalysisLoading(true);
-    setAnalysisQueried(true);
-    setAnalysisData([]);
-    setTrendData([]);
-    setTokenBreakdown([]);
-    try {
-      const params = new URLSearchParams();
+  useEffect(() => { load(); }, [load]);
 
-      if (analysisStart) {
-        params.set('start_datetime', new Date(analysisStart).toISOString());
-      }
-      if (analysisEnd) {
-        params.set('end_datetime', new Date(analysisEnd).toISOString());
-      }
-      if (!analysisStart && !analysisEnd) {
-        params.set('hours', String(timeRange));
-      }
-      if (analysisProviders.length > 0) {
-        // 选中主渠道时自动包含其子渠道（子渠道名格式：主渠道名:引擎）
-        const expandedProviders = new Set(analysisProviders);
-        const allProviders = channelStats.map(c => c.provider);
-        analysisProviders.forEach(sel => {
-          allProviders.forEach(p => {
-            if (p.startsWith(sel + ':')) expandedProviders.add(p);
-          });
-        });
-        params.set('provider', Array.from(expandedProviders).join(','));
-      }
-      if (analysisModels.length > 0) {
-        params.set('model', analysisModels.join(','));
-      }
+  const summary = useMemo(() => data?.summary ?? { ...EMPTY_METRICS, p90_ttft: null }, [data]);
+  const series = useMemo(() => data?.timeseries ?? [], [data]);
 
-      const [res, trendRes] = await Promise.all([
-        apiFetch(`/v1/stats/usage_analysis?${params}`),
-        apiFetch(`/v1/stats/model_trend?${params}`),
-      ]);
-
-      if (res.ok) {
-        const result = await res.json();
-        setAnalysisData(result.data || []);
-      }
-
-      if (trendRes.ok) {
-        const contentType = trendRes.headers.get('content-type') || '';
-        if (!contentType.includes('application/json')) {
-          console.error('Trend API did not return JSON.');
-          setTrendData([]);
-          setTrendModelsRaw([]);
-          setTokenBreakdown([]);
-        } else {
-          const trendResult = await trendRes.json();
-          setTrendData(trendResult.data || []);
-          setTrendModelsRaw(trendResult.models || []);
-          setTokenBreakdown(trendResult.token_breakdown || []);
-          setTrendGranularity(trendResult.granularity || 'hour');
-        }
-      } else {
-        setTrendData([]);
-        setTrendModelsRaw([]);
-        setTokenBreakdown([]);
-      }
-    } catch (err) {
-      console.error('Failed to fetch analysis:', err);
-      setTrendModelsRaw([]);
-      setTrendGranularity('hour');
-    } finally {
-      setAnalysisLoading(false);
-      setTrendLoading(false);
-    }
-  };
+  /** 主图尺寸：宽屏与右栏等高，其余宽度用固定高度 */
+  const measure = useCallback(() => {
+    const box = chartRef.current;
+    if (!box) return;
+    const W = Math.max(240, Math.round(box.clientWidth));
+    setChartWidth(W);
+    // 要量的是包含 KPI 行和图表面板的整个并集，而不是 KPI 行本身
+    const kpiUnion = kpiRef.current?.parentElement;
+    const side = sideRef.current;
+    if (!kpiUnion || !side) return;
+    // 主区是两栏时（右栏在趋势图旁边），趋势图拉高到与右栏等高；否则用固定高度
+    const grid = side.parentElement;
+    const twoCol = !!grid && getComputedStyle(grid).gridTemplateColumns.split(' ').length > 1;
+    if (!twoCol) { setChartHeight(W < 470 ? 176 : 196); return; }
+    const other = kpiUnion.offsetHeight - box.offsetHeight;
+    setChartHeight(Math.max(196, Math.min(360, side.offsetHeight - other)));
+  }, []);
 
   useEffect(() => {
-    fetchData();
-    fetchAnalysis();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [token, timeRange]);
+    measure();
+    const root = rootRef.current;
+    if (!root) return;
+    const ro = new ResizeObserver(() => measure());
+    ro.observe(root);
+    if (sideRef.current) ro.observe(sideRef.current);
+    // 主区在单栏 / 两栏间切换时根节点宽度不变，但图表容器宽度会变，必须单独观察，否则 SVG 会按旧宽度被缩放
+    if (chartRef.current) ro.observe(chartRef.current);
+    return () => ro.disconnect();
+  }, [measure, data, loading]);
 
+  const chart = useMemo(
+    () => (data ? drawMainChart(data, chartWidth, chartHeight, metric, tokenMode, requestMode) : null),
+    [data, chartWidth, chartHeight, metric, tokenMode, requestMode],
+  );
 
+  useEffect(() => {
+    geomRef.current = chart?.geom ?? null;
+    tipBuilderRef.current = chart?.tip ?? null;
+  }, [chart]);
 
-  const channelStats = (stats?.channel_success_rates || []).slice().sort((a, b) => b.total_requests - a.total_requests);
-  const modelStats = stats?.model_request_counts || [];
-  const endpointStats = stats?.endpoint_request_counts || [];
+  /** 布尔轮廓：筛选页签与面板并集、KPI 与图表面板并集、明细页签与表格并集、分布卡右上角缺口 */
+  useEffect(() => {
+    const paint = () => {
+      const root = rootRef.current;
+      if (!root) return;
+      const radii = readRadii(root);
 
-  const totalRequests = channelStats.reduce((sum, item) => sum + item.total_requests, 0) || 0;
-  const avgSuccessRate = totalRequests > 0
-    ? channelStats.reduce((sum, item) => sum + item.success_rate * item.total_requests, 0) / totalRequests
-    : 0;
-  const activeChannels = channelStats.length || 0;
+      const filterUnion = root.querySelector<HTMLElement>('#zd-filter');
+      if (filterUnion) {
+        if (filterOpen && filterTabRef.current && filterBodyRef.current) {
+          const tab = relRect(filterTabRef.current, filterUnion);
+          const body = relRect(filterBodyRef.current, filterUnion);
+          // 缺口尺寸 = 角标实际高度 + 间距，字号调整后不用再同步改常量
+          const badge = filterTabRef.current.querySelector<HTMLElement>('.cnt');
+          const gap = parseFloat(getComputedStyle(root).getPropertyValue('--gap')) || 5;
+          const notch = activeFilterCount && badge ? badge.offsetHeight + gap - 2 : 0;
+          paintShell(filterUnion.querySelector('svg'), filterUnion.clientWidth, filterUnion.clientHeight,
+            pathTabUnion(filterUnion.clientWidth, filterUnion.clientHeight, tab.y0 + 0.5, body.y0, tab.x0, tab.x1, notch, radii));
+        } else {
+          paintShell(filterUnion.querySelector('svg'), 0, 0, '');
+        }
+      }
 
-  const timeRangeLabel = TIME_RANGES.find(r => r.value === timeRange)?.label ?? `${timeRange} 小时`;
+      const kpiUnion = root.querySelector<HTMLElement>('#zd-kpi');
+      const pressed = kpiRef.current?.querySelector<HTMLElement>('[aria-pressed="true"]');
+      if (kpiUnion && pressed && chartPanelRef.current) {
+        const cell = relRect(pressed, kpiUnion);
+        paintShell(kpiUnion.querySelector('svg'), kpiUnion.clientWidth, kpiUnion.clientHeight,
+          pathTabUnion(kpiUnion.clientWidth, kpiUnion.clientHeight, cell.y0 + 0.5,
+            relRect(chartPanelRef.current, kpiUnion).y0, cell.x0, cell.x1, 0, radii));
+      }
 
-  const availableProviders = Array.from(new Set(channelStats.map(c => c.provider))).sort();
-  const availableModels = Array.from(new Set(modelStats.map(m => m.model))).sort();
+      const detailUnion = root.querySelector<HTMLElement>('#zd-detail');
+      const activeTab = dTabsRef.current?.querySelector<HTMLElement>('[aria-pressed="true"]');
+      if (detailUnion && activeTab && dBodyRef.current) {
+        const tab = relRect(activeTab, detailUnion);
+        paintShell(detailUnion.querySelector('svg'), detailUnion.clientWidth, detailUnion.clientHeight,
+          pathTabUnion(detailUnion.clientWidth, detailUnion.clientHeight, tab.y0 + 0.5,
+            relRect(dBodyRef.current, detailUnion).y0, tab.x0, tab.x1, 0, radii));
+      }
 
-  // 用量分析汇总
-  const analysisTotalRequests = analysisData.reduce((s, r) => s + r.request_count, 0);
-  const analysisTotalPrompt = analysisData.reduce((s, r) => s + r.total_prompt_tokens, 0);
-  const analysisTotalCompletion = analysisData.reduce((s, r) => s + r.total_completion_tokens, 0);
-  const analysisTotalTokensAll = analysisData.reduce((s, r) => s + r.total_tokens, 0);
-  const analysisTotalCost = analysisData.reduce((s, r) => s + r.recorded_cost, 0);
-
-  const topCards = [
-    { label: '总请求量', value: formatCompact(totalRequests), icon: Zap, color: 'text-amber-500', bg: 'bg-amber-500/10' },
-    { label: `Token 消耗 (${timeRangeLabel})`, value: formatCompact(totalTokens), icon: BarChart3, color: 'text-blue-500', bg: 'bg-blue-500/10' },
-    { label: '平均成功率', value: `${(avgSuccessRate * 100).toFixed(1)}%`, icon: CheckCircle2, color: 'text-emerald-500', bg: 'bg-emerald-500/10' },
-    { label: '活跃渠道', value: activeChannels.toString(), icon: Cpu, color: 'text-purple-500', bg: 'bg-purple-500/10' },
-    { label: `费用 (${timeRangeLabel})`, value: formatCost(totalCost), icon: DollarSign, color: 'text-amber-500', bg: 'bg-amber-500/10' },
-  ];
-
-  const formattedEndpointStats = endpointStats.slice(0, 5).map(item => ({
-    name: item.endpoint.replace('POST ', '').replace('GET ', ''),
-    value: item.count
-  }));
-
-  const formattedChannelStats = channelStats.filter(c => c.total_requests >= 5).slice(0, 8).map(item => ({
-    name: item.provider,
-    success_rate: Math.round(item.success_rate * 1000) / 10,
-    requests: item.total_requests
-  }));
-
-
-
-  // 折线图只显示请求量 top 8 的模型
-  const trendModels = useMemo(() => {
-    if (trendModelsRaw.length <= 8) return trendModelsRaw;
-    const totals = new Map<string, number>();
-    trendData.forEach(row => {
-      trendModelsRaw.forEach(m => {
-        totals.set(m, (totals.get(m) || 0) + (Number(row[m]) || 0));
-      });
+      const distCard = root.querySelector<HTMLElement>('#zd-dist');
+      const distSeg = distCard?.querySelector<HTMLElement>('.seg');
+      if (distCard && distSeg) {
+        const gap = parseFloat(getComputedStyle(root).getPropertyValue('--gap')) || 5;
+        const W = distCard.clientWidth, H = distCard.clientHeight;
+        paintShell(distCard.querySelector('svg'), W, H,
+          pathCornerNotch(W, H, distSeg.offsetWidth + gap, distSeg.offsetHeight + gap, radii));
+      }
+    };
+    paint();
+    // 轮廓 SVG 的 viewBox 按绘制时的尺寸写死，容器之后再变大小（图表拉高、字体加载、换行）会被缩放错位，
+    // 所以监听各轮廓容器的尺寸，变化后在下一帧重画
+    let frame = 0;
+    const ro = new ResizeObserver(() => {
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(paint);
     });
-    return [...totals.entries()]
-      .sort((a, b) => b[1] - a[1])
-      .slice(0, 8)
-      .map(([m]) => m);
-  }, [trendModelsRaw, trendData]);
+    rootRef.current?.querySelectorAll('#zd-filter, #zd-kpi, #zd-dist, #zd-detail').forEach(el => ro.observe(el));
+    return () => {
+      ro.disconnect();
+      cancelAnimationFrame(frame);
+    };
+    // 这些状态都会改变页签位置或容器尺寸，变化后需要重画轮廓
+  }, [filterOpen, activeFilterCount, data, loading, error, detail, dist, chartWidth, chartHeight, metric, tokenMode, requestMode, tabScroll]);
 
-  // Token 用量堆叠柱状图数据
-  const tokenBarData = useMemo(() => {
-    return tokenBreakdown.map((row: any) => ({
-      hour: row.hour,
-      cached: row.cached_tokens || 0,
-      uncached: Math.max(0, (row.prompt_tokens || 0) - (row.cached_tokens || 0)),
-      output: row.completion_tokens || 0,
+  /** 悬停：按几何信息定位到分桶 */
+  const onChartMove = (e: React.MouseEvent<HTMLDivElement>) => {
+    const geom = geomRef.current;
+    const build = tipBuilderRef.current;
+    const svg = chartRef.current?.querySelector('svg');
+    const guide = svg?.querySelector<SVGElement>('.guide');
+    if (!geom || !build || !svg || !guide) return;
+    const rc = svg.getBoundingClientRect();
+    const x = (e.clientX - rc.left) * (geom.W / rc.width);
+    const i = Math.floor((x - geom.L) / geom.step);
+    if (i < 0 || i >= geom.n) {
+      clearTip();
+      return;
+    }
+    if (geom.guide === 'column') {
+      guide.setAttribute('x', (geom.L + i * geom.step).toFixed(1));
+      guide.setAttribute('y', String(geom.T));
+      guide.setAttribute('width', geom.step.toFixed(1));
+      guide.setAttribute('height', String(geom.ih));
+    } else {
+      guide.setAttribute('x', (geom.L + i * geom.step - 0.5).toFixed(1));
+      guide.setAttribute('y', String(geom.T));
+      guide.setAttribute('width', '1');
+      guide.setAttribute('height', String(geom.ih));
+    }
+    guide.style.display = 'block';
+    // 提示框直接改 DOM，不走 React 状态，避免鼠标移动时整页（含明细表）反复重渲染
+    const box = tipRef.current;
+    if (!box) return;
+    box.innerHTML = build(i);
+    box.style.display = 'block';
+    const left = Math.min(e.clientX + 14, window.innerWidth - box.offsetWidth - 8);
+    const top = Math.min(e.clientY + 14, window.innerHeight - box.offsetHeight - 8);
+    box.style.left = `${Math.max(8, left)}px`;
+    box.style.top = `${Math.max(8, top)}px`;
+  };
+
+  function clearTip() {
+    chartRef.current?.querySelector<SVGElement>('.guide')?.style.setProperty('display', 'none');
+    if (tipRef.current) tipRef.current.style.display = 'none';
+  }
+
+  const toggle = <K extends keyof FilterState>(key: K, value: string) => {
+    setFilters(prev => {
+      const list = prev[key] as string[];
+      return { ...prev, [key]: list.includes(value) ? list.filter(v => v !== value) : [...list, value] };
+    });
+  };
+
+  const resetFilters = () => setFilters(EMPTY_FILTER);
+
+  const pickRange = (value: number) => {
+    setRangeKey(value);
+    setHours(value);
+    // 选预设区间时清掉自定义时间，避免两套时间范围同时生效
+    setFilters(prev => ({ ...prev, start: '', end: '' }));
+  };
+
+  /** KPI 四张卡：Token / 请求与成功率 / 速度与缓存 / 费用 */
+  const kpiCards = useMemo(() => {
+    const cards: { key: MetricKey; value: string; unit?: string; unitShort?: string; sub: { k: string; v: string }[]; trend: number[]; title?: string }[] = [
+      {
+        key: 'token',
+        value: formatTokens(summary.total_tokens),
+        sub: [
+          { k: '输入', v: formatTokens(summary.prompt_tokens) },
+          { k: '输出', v: formatTokens(summary.completion_tokens) },
+        ],
+        trend: series.map(r => r.total_tokens),
+      },
+      {
+        key: 'requests',
+        value: summary.requests.toLocaleString(),
+        sub: [
+          { k: '失败', v: summary.failed.toLocaleString() },
+          { k: '成功', v: formatPct(summary.success_rate) },
+        ],
+        trend: series.map(r => r.requests),
+      },
+      {
+        key: 'speed',
+        value: formatSpeed(summary.speed),
+        unit: 'tok/s',
+        unitShort: 't/s',
+        sub: [
+          { k: '首字', v: formatSeconds(summary.avg_ttft) },
+          { k: '缓存', v: formatPct(summary.cache_hit_rate) },
+        ],
+        trend: series.map(r => r.speed ?? 0),
+        // 卡片宽度只够放两项，P90 放到悬停提示里
+        title: `首字耗时 平均 ${formatSeconds(summary.avg_ttft)} · P90 ${formatSeconds(summary.p90_ttft)}`,
+      },
+      {
+        key: 'cost',
+        value: formatCost(summary.cost),
+        sub: [{ k: '均次', v: formatCost(summary.requests ? summary.cost / summary.requests : 0) }],
+        trend: series.map(r => r.cost),
+      },
+    ];
+    return cards;
+  }, [summary, series]);
+
+  /** 右栏「分布」：模型环形图前 5 个 + 其他，接口前 5 个 */
+  const distView = useMemo(() => {
+    const models = (data?.breakdowns.model ?? []).slice();
+    const total = models.reduce((s, m) => s + m.requests, 0);
+    const items = models.slice(0, 5).map((m, i) => ({
+      name: m.model, value: m.requests, color: PALETTE[i % PALETTE.length], clickable: true,
     }));
-  }, [tokenBreakdown]);
+    const rest = total - items.reduce((s, m) => s + m.value, 0);
+    if (rest > 0) items.push({ name: '其他', value: rest, color: 'var(--d-edge)', clickable: false });
+    // 扇区起止角度：从 12 点方向顺时针累加
+    let angle = 0;
+    const arcs = items.map(item => {
+      const a0 = angle;
+      angle += total ? (item.value / total) * Math.PI * 2 : 0;
+      return { ...item, a0, a1: angle };
+    });
+    const endpointTotal = (data?.endpoints ?? []).reduce((sum, e) => sum + e.count, 0);
+    const endpoints = (data?.endpoints ?? []).slice(0, 5);
+    return { total, items: arcs, endpoints, endpointTotal };
+  }, [data]);
 
-  if (loading && !stats) {
+  const detailRows = useMemo(() => {
+    type Row = DashboardMetrics & { a: string; b?: string; group?: string | null; last?: string | null; keyHash?: string };
+    if (!data) return [] as Row[];
+    const b = data.breakdowns;
+    if (detail === 'provider_model') return b.provider_model.map((r): Row => ({ ...r, a: r.provider, b: r.model }));
+    if (detail === 'model') return b.model.map((r): Row => ({ ...r, a: r.model }));
+    if (detail === 'provider') return b.provider.map((r): Row => ({ ...r, a: r.provider }));
+    if (detail === 'key') return b.key.map((r): Row => ({ ...r, a: r.label, last: r.last_used, keyHash: r.key_hash }));
+    return b.key_model.map((r): Row => ({ ...r, a: r.label, b: r.model, keyHash: r.key_hash }));
+  }, [data, detail]);
+
+  const detailSum = useMemo(() => sumRows(detailRows), [detailRows]);
+
+  /** 明细行「筛选」：按当前维度把该行的条件加入全页筛选（已在筛选中则移除） */
+  const pickRow = (row: (typeof detailRows)[number]) => {
+    const add = (list: string[], v?: string) => (!v ? list : list.includes(v) ? list.filter(x => x !== v) : [...list, v]);
+    setFilters(prev => ({
+      ...prev,
+      providers: detail === 'provider' || detail === 'provider_model' ? add(prev.providers, row.a) : prev.providers,
+      models: detail === 'model' ? add(prev.models, row.a)
+        : detail === 'provider_model' || detail === 'key_model' ? add(prev.models, row.b) : prev.models,
+      keys: detail === 'key' || detail === 'key_model' ? add(prev.keys, row.keyHash) : prev.keys,
+    }));
+  };
+  const tokenMax = Math.max(1, ...detailRows.map(r => r.total_tokens));
+
+  const shareCell = (v: number) => (
+    <div className="share">
+      <span className="track"><span className="fill" style={{ width: `${(v / tokenMax) * 100}%` }} /></span>
+      <span className="t2 num">{Math.round((v / tokenMax) * 100)}%</span>
+    </div>
+  );
+
+  if (loading && !data) {
     return (
       <div className="flex flex-col items-center justify-center h-full text-muted-foreground">
         <RefreshCw className="w-8 h-8 animate-spin mb-3" />
@@ -396,470 +395,519 @@ export default function Dashboard() {
   }
 
   return (
-    <div className="space-y-6 animate-in fade-in duration-500 font-sans pb-12">
-      {/* Header */}
-      <div className="flex flex-col md:flex-row justify-between items-start md:items-center gap-4">
-        <div>
-          <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-foreground">数据看板</h1>
-          <p className="text-muted-foreground mt-1 text-sm sm:text-base">系统网关的实时监控与数据分析。</p>
+    <div className={`zd${loading ? ' is-loading' : ''}`} ref={rootRef}>
+      {/* ① 页头 + 筛选：展开时页签与面板并集，计数放在减去的缺口里 */}
+      <section className="union" id="zd-filter">
+        <svg className="bp" />
+        <div className="u-head page-head">
+          <div className="hidden md:block">
+            <h1>数据看板</h1>
+            <p className="sub">系统网关的实时监控与数据分析。</p>
+          </div>
+          <div className="ph-acts">
+            <div className="seg range-seg">
+              {TIME_RANGES.map(r => (
+                <button
+                  key={r.hours}
+                  aria-pressed={rangeKey === r.hours}
+                  onClick={() => pickRange(r.hours)}
+                >
+                  {r.label}
+                </button>
+              ))}
+            </div>
+            <button
+              // 只有面板展开、角标移到缺口里时才给右侧留位置；收起时角标在按钮内，不需要额外留白
+              className={`f-tab${filterOpen && activeFilterCount ? ' has-notch' : ''}`}
+              ref={filterTabRef}
+              aria-expanded={filterOpen}
+              onClick={() => setFilterOpen(v => !v)}
+            >
+              <Filter className="ico" />
+              筛选
+              <i
+                className={`cnt num${filterOpen && activeFilterCount ? ' notched' : ''}`}
+                hidden={!activeFilterCount}
+              >
+                {activeFilterCount}
+              </i>
+            </button>
+            <button className="icon-btn" title="刷新" aria-label="刷新" onClick={() => load()}>
+              <RefreshCw className={`ico${loading ? ' animate-spin' : ''}`} />
+            </button>
+          </div>
         </div>
 
-        <div className="flex items-center gap-2">
-          <div className="flex items-center bg-card border border-border rounded-lg p-1 overflow-x-auto">
-            {TIME_RANGES.map(range => (
-              <button
-                key={range.value}
-                onClick={() => setTimeRange(range.value)}
-                className={`px-2 sm:px-3 py-1.5 text-xs font-medium rounded-md transition-all whitespace-nowrap ${timeRange === range.value
-                    ? 'bg-primary text-primary-foreground shadow-sm'
-                    : 'text-muted-foreground hover:text-foreground hover:bg-muted/50'
-                  }`}
-              >
-                {range.label}
+        {!filterOpen && activeFilterCount > 0 && (
+          <div className="active-filters">
+            <span>已筛选</span>
+            {filters.models.map(v => (
+              <button key={`m-${v}`} className="chip" title="移除该筛选" onClick={() => toggle('models', v)}>
+                <span>{v}</span><X className="x" />
               </button>
             ))}
+            {filters.providers.map(v => (
+              <button key={`p-${v}`} className="chip" title="移除该筛选" onClick={() => toggle('providers', v)}>
+                <span>渠道 {v}</span><X className="x" />
+              </button>
+            ))}
+            {filters.keys.map(v => (
+              <button key={`k-${v}`} className="chip" title="移除该筛选" onClick={() => toggle('keys', v)}>
+                <span>Key {data?.options.keys.find(k => k.key_hash === v)?.label ?? v}</span><X className="x" />
+              </button>
+            ))}
+            {filters.start || filters.end ? (
+              <button
+                className="chip"
+                title="清除时间筛选"
+                onClick={() => setFilters(prev => ({ ...prev, start: '', end: '' }))}
+              >
+                <span>自定义时间</span><X className="x" />
+              </button>
+            ) : null}
+            <button className="clear" onClick={resetFilters}>清除全部</button>
           </div>
-          <button onClick={fetchData} className="p-2 text-muted-foreground hover:text-foreground bg-card border border-border rounded-lg transition-colors">
-            <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
-          </button>
-        </div>
-      </div>
+        )}
 
-      {/* Top Cards */}
-      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-5 gap-6">
-        {topCards.map((stat, i) => (
-          <div key={i} className="bg-card border border-border p-6 rounded-xl shadow-sm">
-            <div className="flex justify-between items-start">
-              <div>
-                <p className="text-sm font-medium text-muted-foreground">{stat.label}</p>
-                <h3 className="text-2xl sm:text-3xl font-bold text-foreground mt-2 truncate" title={stat.value}>{stat.value}</h3>
-              </div>
-              <div className={`p-2 rounded-lg ${stat.bg}`}>
-                <stat.icon className={`w-5 h-5 ${stat.color}`} />
-              </div>
+        <div className="f-body" ref={filterBodyRef} hidden={!filterOpen}>
+          <div className="f-row">
+            <FilterField
+              label="模型"
+              options={(data?.options.models ?? []).map(v => ({ value: v, label: v }))}
+              selected={filters.models}
+              onChange={list => setFilters(prev => ({ ...prev, models: list }))}
+              placeholder="该时间范围内没有模型"
+            />
+            <FilterField
+              label="渠道"
+              options={(data?.options.providers ?? []).map(v => ({ value: v, label: v }))}
+              selected={filters.providers}
+              onChange={list => setFilters(prev => ({ ...prev, providers: list }))}
+              placeholder="该时间范围内没有渠道"
+            />
+            <FilterField
+              label="Key"
+              options={(data?.options.keys ?? []).map(k => ({
+                value: k.key_hash,
+                label: k.label,
+                title: [k.label, k.key_prefix, k.group].filter(Boolean).join(' · '),
+              }))}
+              selected={filters.keys}
+              onChange={list => setFilters(prev => ({ ...prev, keys: list }))}
+              placeholder="该时间范围内没有调用记录"
+            />
+          </div>
+          <div className="f-time">
+            <input
+              className="input" type="datetime-local" value={filters.start}
+              onChange={e => setFilters(prev => ({ ...prev, start: e.target.value }))}
+            />
+            <span>→</span>
+            <input
+              className="input" type="datetime-local" value={filters.end}
+              onChange={e => setFilters(prev => ({ ...prev, end: e.target.value }))}
+            />
+            <button className="row-act" onClick={() => setFilters(prev => ({ ...prev, start: '', end: '' }))}>
+              清除时间
+            </button>
+            <span className="hint-r">筛选对整页生效，统计口径一致</span>
+          </div>
+        </div>
+      </section>
+
+      {error && (
+        <div className="err-bar">
+          <AlertCircle className="ico" />
+          数据加载失败：{error}
+          <button className="row-act" style={{ marginLeft: 'auto' }} onClick={() => load()}>重试</button>
+        </div>
+      )}
+
+      {/* ② 核心区：KPI 与趋势并集（左） | 渠道健康 + 分布（右） */}
+      <div className="main-grid">
+        <section className="union zd-dim" id="zd-kpi">
+          <svg className="bp" />
+          <div className="kpi-row" ref={kpiRef}>
+            {kpiCards.map(card => {
+              const Icon = ICONS[card.key];
+              return (
+                <button
+                  key={card.key}
+                  className="kpi"
+                  aria-pressed={metric === card.key}
+                  title={card.title}
+                  onClick={() => setMetric(card.key)}
+                >
+                  <span className="k-lbl"><Icon className="ico" />{METRIC_LABELS[card.key]}</span>
+                  <span className="k-val num">
+                    {card.value}
+                    {card.unit ? (
+                      <>
+                        <span className="u u-l">{card.unit}</span>
+                        <span className="u u-s">{card.unitShort}</span>
+                      </>
+                    ) : null}
+                  </span>
+                  <span className="k-sub num">
+                    {card.sub.map((item, i) => (
+                      <span key={item.k}>
+                        {i > 0 ? <span> · </span> : null}
+                        {item.k} <b>{item.v}</b>
+                      </span>
+                    ))}
+                  </span>
+                  <span
+                    className="k-spark"
+                    dangerouslySetInnerHTML={{
+                      __html: sparkline(card.trend, metric === card.key ? METRICS[card.key].color : 'var(--d-text-3)'),
+                    }}
+                  />
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="chart-panel" ref={chartPanelRef}>
+            <div className="chart-head">
+              <div className="chart-title">{chartTitle(metric, tokenMode, requestMode)}</div>
+              {metric === 'token' && (
+                <div className="seg">
+                  <button aria-pressed={tokenMode === 'stack'} onClick={() => setTokenMode('stack')}>堆叠</button>
+                  <button aria-pressed={tokenMode === 'kline'} onClick={() => setTokenMode('kline')}>行情</button>
+                </div>
+              )}
+              {metric === 'requests' && (
+                <div className="seg">
+                  <button aria-pressed={requestMode === 'total'} onClick={() => setRequestMode('total')}>总量</button>
+                  <button aria-pressed={requestMode === 'model'} onClick={() => setRequestMode('model')}>按模型</button>
+                </div>
+              )}
+            </div>
+            <div
+              className="chart-box"
+              ref={chartRef}
+              onMouseMove={onChartMove}
+              onMouseLeave={clearTip}
+              dangerouslySetInnerHTML={{ __html: chart?.svg ?? '' }}
+            />
+            <div className="legend-row">
+              <div className="legend" dangerouslySetInnerHTML={{ __html: chart?.legend ?? '' }} />
+              <span className="win">
+                {series.length && data
+                  ? `${formatFull(series[0].t).slice(5)} → ${formatFull(series[series.length - 1].t).slice(5)} · ${formatWindow(data.bucket_seconds)}`
+                  : ''}
+              </span>
+            </div>
+            <div className="info-row">
+              <span>缓存占比</span>
+              <span className="tokbar">
+                <i style={{ width: `${summary.total_tokens ? (summary.cached_tokens / summary.total_tokens) * 100 : 0}%`, background: 'var(--c6)' }} />
+                <i style={{ width: `${summary.total_tokens ? ((summary.prompt_tokens - summary.cached_tokens) / summary.total_tokens) * 100 : 0}%`, background: 'var(--c3)' }} />
+                <i style={{ width: `${summary.total_tokens ? (summary.completion_tokens / summary.total_tokens) * 100 : 0}%`, background: 'var(--c2)' }} />
+              </span>
+              <span>命中 <b>{formatPct(summary.cache_hit_rate)}</b></span>
+              {(data?.breakdowns.model ?? []).slice(0, 3).map((m, i) => (
+                <span key={m.model}>
+                  {i === 0 ? 'Top 模型 ' : ''}
+                  <b>{m.model}</b> {formatPct(m.requests / Math.max(1, distView.total))}
+                </span>
+              ))}
             </div>
           </div>
-        ))}
+        </section>
+
+        <div className="side-col" ref={sideRef}>
+          <HealthCard
+            rows={data?.health ?? []}
+            summary={summary}
+            onPick={name => toggle('providers', name)}
+          />
+
+          <section className="card dist union" id="zd-dist">
+            <svg className="bp" />
+            <div className="seg sm">
+              <button aria-pressed={dist === 'model'} onClick={() => setDist('model')}>模型</button>
+              <button aria-pressed={dist === 'endpoint'} onClick={() => setDist('endpoint')}>接口</button>
+            </div>
+            <div className="card-h">
+              <Activity className="ico" />
+              分布
+              <span className="note">{dist === 'model' ? '前 5 个 + 其他' : '前 5 个接口'}</span>
+            </div>
+            <div className="card-b">
+              {dist === 'model' ? (
+                distView.total ? (
+                  <div className="donut">
+                    <svg viewBox="0 0 136 136">
+                      {distView.items.map(item => (
+                        <path key={item.name} d={arcPath(68, 68, 44, 66, item.a0 + 0.012, item.a1 - 0.012)} fill={item.color}>
+                          <title>{`${item.name}：${item.value.toLocaleString()}`}</title>
+                        </path>
+                      ))}
+                      <text x="68" y="66" textAnchor="middle" fontSize="16" fontWeight="700" fill="var(--d-text)" className="num">
+                        {formatCompact(distView.total)}
+                      </text>
+                      <text x="68" y="82" textAnchor="middle" fontSize="11" fill="var(--d-text-3)">次请求</text>
+                    </svg>                    <div className="lg-list">
+                      {distView.items.map(item => (
+                        <button
+                          key={item.name}
+                          className="lg-row"
+                          disabled={!item.clickable}
+                          onClick={() => item.clickable && toggle('models', item.name)}
+                        >
+                          <i style={{ background: item.color }} />
+                          <span className="nm mono" title={item.name}>{item.name}</span>
+                          <span className="pc num">{((item.value / distView.total) * 100).toFixed(1)}%</span>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                ) : <div className="dist-empty">该范围内没有模型调用</div>
+              ) : distView.endpoints.length ? (
+                distView.endpoints.map(item => (
+                  <div className="ep-row" key={item.endpoint} title={item.endpoint}>
+                    <div className="ep-top">
+                      <span className="ep-name mono">{item.endpoint.replace(/^\w+\s/, '')}</span>
+                      <span className="ep-num num">
+                        {formatCompact(item.count)}
+                        <b>{((item.count / Math.max(1, distView.endpointTotal)) * 100).toFixed(1)}%</b>
+                      </span>
+                    </div>
+                    <div className="track">
+                      <div className="fill" style={{ width: `${(item.count / Math.max(1, distView.endpoints[0].count)) * 100}%` }} />
+                    </div>
+                  </div>
+                ))
+              ) : <div className="dist-empty">该范围内没有接口调用</div>}
+            </div>
+          </section>
+        </div>
       </div>
 
-      {/* Chart Section 1 */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-        <div className="bg-card border border-border rounded-xl p-6 shadow-sm">
-          <h3 className="text-base font-semibold text-foreground mb-6 flex items-center gap-2">
-            <Cpu className="w-4 h-4 text-emerald-500" />
-            渠道成功率 (%)
-          </h3>
-          <div className="h-64">
-            <ResponsiveContainer width="100%" height="100%">
-              <BarChart data={formattedChannelStats} margin={{ top: 0, right: 0, left: 0, bottom: 0 }}>
-                <XAxis dataKey="name" stroke={AXIS_COLOR} fontSize={12} tickLine={false} axisLine={false} />
-                <YAxis stroke={AXIS_COLOR} fontSize={12} tickLine={false} axisLine={false} domain={[0, 100]} />
-                <Tooltip
-                  cursor={{ fill: 'hsl(var(--muted) / 0.5)' }}
-                  contentStyle={tooltipStyle}
-                  itemStyle={{ color: tooltipStyle.color }}
-                  formatter={(value: number) => [`${value.toFixed(1)}%`, '成功率']}
-                />
-                <Bar dataKey="success_rate" name="成功率" radius={[4, 4, 0, 0]}>
-                  {formattedChannelStats.map((entry, index) => (
-                    <Cell key={`cell-${index}`} fill={entry.success_rate >= 95 ? SUCCESS_COLOR : entry.success_rate >= 80 ? WARNING_COLOR : ERROR_COLOR} />
-                  ))}
-                </Bar>
-              </BarChart>
-            </ResponsiveContainer>
-          </div>
+      {/* ③ 明细：选中页签与表格并集 */}
+      <section className="union zd-dim" id="zd-detail">
+        <svg className="bp" />
+        <div className="d-tabs" ref={dTabsRef} onScroll={() => setTabScroll(v => v + 1)}>
+          {DETAILS.map(d => (
+            <button key={d.key} className="d-tab" aria-pressed={detail === d.key} onClick={() => setDetail(d.key)}>
+              {d.label}
+            </button>
+          ))}
         </div>
-
-        <div className="bg-card border border-border rounded-xl p-6 shadow-sm">
-          <h3 className="text-base font-semibold text-foreground mb-6 flex items-center gap-2">
-            <Activity className="w-4 h-4 text-blue-500" />
-            模型请求量分布
-          </h3>
-          <div className="h-64">
-            <ResponsiveContainer width="100%" height="100%">
-              <PieChart>
-                <Pie
-                  data={modelStats.slice(0, 5)}
-                  cx="35%"
-                  innerRadius={50}
-                  outerRadius={80}
-                  paddingAngle={3}
-                  dataKey="count"
-                  nameKey="model"
-                >
-                  {modelStats.slice(0, 5).map((_, index) => (
-                    <Cell key={`cell-${index}`} fill={CHART_COLORS[index % CHART_COLORS.length]} />
-                  ))}
-                </Pie>
-                <Tooltip contentStyle={tooltipStyle} itemStyle={{ color: tooltipStyle.color }} />
-                <Legend
-                  layout="vertical"
-                  align="right"
-                  verticalAlign="middle"
-                  wrapperStyle={{ paddingLeft: '10px', fontSize: '12px', maxWidth: '45%' }}
-                  formatter={(value: string) => <span className="text-foreground truncate block max-w-[120px]" title={value}>{value}</span>}
-                />
-              </PieChart>
-            </ResponsiveContainer>
+        <div className="d-body" ref={dBodyRef}>
+          <div className="sumstrip">
+            <div><div className="k">行数</div><div className="v num">{detailRows.length}</div></div>
+            <div><div className="k">总请求</div><div className="v num">{detailSum.requests.toLocaleString()}</div></div>
+            <div><div className="k">总 Token</div><div className="v num">{formatTokens(detailSum.tokens)}</div></div>
+            <div><div className="k">费用合计</div><div className="v num accent">{formatCost(detailSum.cost)}</div></div>
+            <div><div className="k">加权成功率</div><div className="v num">{formatPct(detailSum.success_rate)}</div></div>
           </div>
-        </div>
-      </div>
 
-      {/* Chart Section 2 & Table */}
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-        <div className="bg-card border border-border rounded-xl p-6 shadow-sm flex flex-col">
-          <h3 className="text-base font-semibold text-foreground mb-6 flex items-center gap-2">
-            <Server className="w-4 h-4 text-purple-500" />
-            接口访问分布 (Endpoint)
-          </h3>
-          <div className="flex-1 min-h-[250px]">
-            <ResponsiveContainer width="100%" height="100%">
-              <PieChart>
-                <Pie
-                  data={formattedEndpointStats}
-                  outerRadius={100}
-                  dataKey="value"
-                  nameKey="name"
-                  label={({ name, percent }) => `${name} (${(percent * 100).toFixed(0)}%)`}
-                  labelLine={false}
-                >
-                  {formattedEndpointStats.map((_, index) => (
-                    <Cell key={`cell-${index}`} fill={CHART_COLORS[(index + 2) % CHART_COLORS.length]} />
-                  ))}
-                </Pie>
-                <Tooltip contentStyle={tooltipStyle} itemStyle={{ color: tooltipStyle.color }} />
-              </PieChart>
-            </ResponsiveContainer>
-          </div>
-        </div>
-
-        <div className="lg:col-span-2 bg-card border border-border rounded-xl shadow-sm overflow-hidden flex flex-col">
-          <div className="p-6 border-b border-border bg-muted/30">
-            <h3 className="text-base font-semibold text-foreground flex items-center gap-2">
-              <Cpu className="w-4 h-4 text-primary" />
-              渠道健康状况详细
-            </h3>
-          </div>
-          <div className="overflow-auto flex-1" style={{ maxHeight: '400px' }}>
-            <table className="w-full text-left text-sm">
-              <thead className="bg-muted text-muted-foreground font-medium sticky top-0 z-10">
+          <div
+            className="tbl-wrap"
+            onScroll={e => e.currentTarget.classList.toggle('scrolled', e.currentTarget.scrollLeft > 0)}
+          >
+            <table>
+              <thead>
                 <tr>
-                  <th className="px-6 py-4 bg-muted">渠道名称</th>
-                  <th className="px-6 py-4 bg-muted">健康状态</th>
-                  <th className="px-6 py-4 bg-muted">请求数</th>
-                  <th className="px-6 py-4 bg-muted">成功率</th>
+                  <th>{detail === 'model' ? '模型' : detail === 'provider' || detail === 'provider_model' ? '渠道' : 'Key'}</th>
+                  {detail === 'provider_model' || detail === 'key_model' ? <th>模型</th> : null}
+                  {detail === 'key' || detail === 'key_model' ? <th>分组</th> : null}
+                  <th className="r">请求</th>
+                  <th className="r">成功率</th>
+                  <th className="r">缓存命中</th>
+                  <th className="r">速度</th>
+                  <th className="r">Token</th>
+                  <th>占比</th>
+                  <th className="r">费用</th>
+                  {detail === 'key' ? <th className="r">最后使用</th> : null}
+                  <th />
                 </tr>
               </thead>
-              <tbody className="divide-y divide-border">
-                {channelStats.length === 0 ? (
+              <tbody>
+                {detailRows.length === 0 ? (
                   <tr>
-                    <td colSpan={4} className="px-6 py-8 text-center text-muted-foreground">暂无渠道数据</td>
+                    <td className="td-empty" colSpan={detail === 'model' || detail === 'provider' ? 9 : 11}>
+                      该时间范围内没有数据
+                    </td>
                   </tr>
-                ) : (
-                  channelStats.map((channel, i) => {
-                    const isHealthy = channel.success_rate >= 0.95;
-                    const isWarning = channel.success_rate < 0.95 && channel.success_rate >= 0.8;
-                    return (
-                      <tr key={i} className="hover:bg-muted/50 transition-colors">
-                        <td className="px-6 py-4 font-medium text-foreground">{channel.provider}</td>
-                        <td className="px-6 py-4">
-                          <span className={`inline-flex items-center gap-1.5 px-2 py-1 rounded-full text-xs font-medium border ${isHealthy ? 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-500 border-emerald-500/20' : isWarning ? 'bg-amber-500/10 text-amber-600 dark:text-amber-500 border-amber-500/20' : 'bg-red-500/10 text-red-600 dark:text-red-500 border-red-500/20'}`}>
-                            {isHealthy ? <CheckCircle2 className="w-3.5 h-3.5" /> : <AlertCircle className="w-3.5 h-3.5" />}
-                            {isHealthy ? '良好' : isWarning ? '警告' : '异常'}
-                          </span>
-                        </td>
-                        <td className="px-6 py-4 text-muted-foreground">{channel.total_requests.toLocaleString()}</td>
-                        <td className="px-6 py-4 font-mono font-bold">
-                          <span className={isHealthy ? 'text-emerald-600 dark:text-emerald-500' : isWarning ? 'text-amber-600 dark:text-amber-500' : 'text-red-600 dark:text-red-500'}>
-                            {(channel.success_rate * 100).toFixed(1)}%
-                          </span>
-                        </td>
-                      </tr>
-                    );
-                  })
-                )}
+                ) : detailRows.map((row, i) => {
+                  const [cls] = statusOf(row.success_rate);
+                  return (
+                    <tr key={`${row.a}-${row.b ?? ''}-${i}`}>
+                      <td className={`cell-first${detail === 'model' || detail.includes('key') ? ' mono cell-model' : ''}`} title={row.a}>
+                        {row.a}
+                      </td>
+                      {detail === 'provider_model' || detail === 'key_model' ? (
+                        <td className="mono t2 cell-model" title={row.b}>{row.b}</td>
+                      ) : null}
+                      {detail === 'key' || detail === 'key_model' ? <td className="t2">{row.group || '—'}</td> : null}
+                      <td className="r t2 num">{row.requests.toLocaleString()}</td>
+                      <td className="r">
+                        <span className={`status ${cls}`}><span className="dot" />{formatPct(row.success_rate)}</span>
+                      </td>
+                      <td className="r t2 num">{formatPct(row.cache_hit_rate)}</td>
+                      <td className="r t2 num">{formatSpeed(row.speed)}</td>
+                      <td className="r num">{formatTokens(row.total_tokens)}</td>
+                      <td>{shareCell(row.total_tokens)}</td>
+                      <td className="r mono num cost">{formatCost(row.cost)}</td>
+                      {detail === 'key' ? <td className="r t2">{fmtLastUsed(row.last ?? null)}</td> : null}
+                      <td className="r">
+                        <button className="row-act" onClick={() => pickRow(row)}>筛选</button>
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>
         </div>
-      </div>
+      </section>
 
-      {/* 用量分析 */}
-      <div className="bg-card border border-border rounded-xl shadow-sm overflow-hidden">
-        <button
-          onClick={() => setAnalysisOpen(!analysisOpen)}
-          className="w-full p-6 flex items-center justify-between hover:bg-muted/30 transition-colors"
-        >
-          <h3 className="text-base font-semibold text-foreground flex items-center gap-2">
-            <BarChart3 className="w-4 h-4 text-blue-500" />
-            用量分析
-          </h3>
-          {analysisOpen ? <ChevronUp className="w-5 h-5 text-muted-foreground" /> : <ChevronDown className="w-5 h-5 text-muted-foreground" />}
-        </button>
+      <div className="zd-tip" ref={tipRef} style={{ display: 'none' }} />
+    </div>
+  );
+}
 
-        {analysisOpen && (
-          <div className="px-6 pb-6 space-y-5 border-t border-border pt-5">
-            {/* 筛选条件 */}
-            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-              {/* 开始时间 */}
-              <div>
-                <label className="block text-xs font-medium text-muted-foreground mb-1.5">开始时间</label>
-                <input
-                  type="datetime-local"
-                  value={analysisStart}
-                  onChange={e => setAnalysisStart(e.target.value)}
-                  className="w-full px-3 py-2 text-sm bg-background border border-border rounded-lg focus:outline-none focus:ring-2 focus:ring-primary/50 text-foreground"
-                />
-              </div>
-              {/* 结束时间 */}
-              <div>
-                <label className="block text-xs font-medium text-muted-foreground mb-1.5">结束时间</label>
-                <input
-                  type="datetime-local"
-                  value={analysisEnd}
-                  onChange={e => setAnalysisEnd(e.target.value)}
-                  className="w-full px-3 py-2 text-sm bg-background border border-border rounded-lg focus:outline-none focus:ring-2 focus:ring-primary/50 text-foreground"
-                />
-              </div>
-              {/* 时间范围快捷按钮 + 查询 */}
-              <div className="flex items-end gap-2 pb-0.5">
-                {[
-                  { label: '1小时', hours: 1 },
-                  { label: '24小时', hours: 24 },
-                  { label: '7天', hours: 168 },
-                  { label: '30天', hours: 720 },
-                ].map(({ label, hours }) => (
-                  <button
-                    key={hours}
-                    type="button"
-                    onClick={() => {
-                      const end = new Date();
-                      const start = new Date(end.getTime() - hours * 60 * 60 * 1000);
-                      const fmt = (d: Date) => {
-                        const pad = (n: number) => String(n).padStart(2, '0');
-                        return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
-                      };
-                      setAnalysisStart(fmt(start));
-                      setAnalysisEnd(fmt(end));
-                    }}
-                    className="px-2.5 py-1.5 text-xs font-medium bg-muted hover:bg-muted/80 text-foreground border border-border rounded-lg transition-colors"
-                  >
-                    {label}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            {/* 渠道 & 模型多选 */}
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              <MultiSelect
-                label="渠道（多选）"
-                options={availableProviders}
-                selected={analysisProviders}
-                onChange={setAnalysisProviders}
-                placeholder="全部渠道"
-              />
-              <MultiSelect
-                label="模型（多选）"
-                options={availableModels}
-                selected={analysisModels}
-                onChange={setAnalysisModels}
-                placeholder="全部模型"
-              />
-            </div>
-
-            {/* 查询按钮 */}
-            <div>
-              <button
-                onClick={fetchAnalysis}
-                disabled={analysisLoading}
-                className="px-4 py-2 text-sm font-medium bg-primary text-primary-foreground rounded-lg hover:bg-primary/90 transition-colors flex items-center gap-2 disabled:opacity-50"
-              >
-                {analysisLoading ? <RefreshCw className="w-4 h-4 animate-spin" /> : <Search className="w-4 h-4" />}
-                查询
-              </button>
-            </div>
-
-            {/* 查询结果 */}
-            {analysisQueried && (
-              <div className="space-y-4">
-                {/* 堆叠柱状图：请求次数 + Token 用量 */}
-                <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-                  {/* 请求次数折线图 */}
-                  <div className="bg-muted/30 rounded-xl p-6 border border-border">
-                    <h4 className="text-sm font-semibold text-foreground mb-4 flex items-center gap-2">
-                      <Zap className="w-4 h-4 text-amber-500" />
-                      请求次数趋势
-                    </h4>
-                    {trendLoading || analysisLoading ? (
-                      <div className="h-64 flex items-center justify-center text-sm text-muted-foreground">
-                        <RefreshCw className="w-4 h-4 animate-spin mr-2" />
-                        加载中
-                      </div>
-                    ) : trendData.length > 0 && trendModels.length > 0 ? (
-                      <div className="h-64">
-                        <ResponsiveContainer width="100%" height="100%">
-                          <LineChart data={trendData} margin={{ top: 5, right: 5, left: 5, bottom: 5 }}>
-                            <CartesianGrid strokeDasharray="3 3" stroke="hsl(var(--muted))" vertical={false} />
-                            <XAxis dataKey="hour" stroke={AXIS_COLOR} fontSize={10} tickLine={false} axisLine={false} tickFormatter={(v: string) => formatTimeTick(v, trendGranularity)} />
-                            <YAxis stroke={AXIS_COLOR} fontSize={10} tickLine={false} axisLine={false} tickFormatter={formatCompact} />
-                            <Tooltip
-                              contentStyle={tooltipStyle}
-                              itemStyle={{ fontSize: '12px' }}
-                              labelStyle={{ fontSize: '12px', fontWeight: 'bold', marginBottom: '4px' }}
-                              labelFormatter={(v: string) => formatTimeTooltip(v, trendGranularity)}
-                            />
-                            <Legend iconType="circle" wrapperStyle={{ fontSize: '12px', paddingTop: '10px' }} />
-                            {trendModels.map((m, i) => (
-                              <Line
-                                key={m}
-                                type="monotone"
-                                dataKey={m}
-                                name={m}
-                                stroke={LINE_COLORS[i % LINE_COLORS.length]}
-                                strokeWidth={2}
-                                dot={false}
-                                connectNulls
-                                activeDot={{ r: 4 }}
-                              />
-                            ))}
-                          </LineChart>
-                        </ResponsiveContainer>
-                      </div>
-                    ) : (
-                      <div className="h-64 flex items-center justify-center text-sm text-muted-foreground">
-                        暂无趋势数据
-                      </div>
-                    )}
-                  </div>
-
-                  {/* Token 用量堆叠柱状图 */}
-                  <div className="bg-muted/30 rounded-xl p-6 border border-border">
-                    <h4 className="text-sm font-semibold text-foreground mb-4 flex items-center gap-2">
-                      <BarChart3 className="w-4 h-4 text-blue-500" />
-                      Token 用量趋势
-                    </h4>
-                    {trendLoading || analysisLoading ? (
-                      <div className="h-64 flex items-center justify-center text-sm text-muted-foreground">
-                        <RefreshCw className="w-4 h-4 animate-spin mr-2" />
-                        加载中
-                      </div>
-                    ) : tokenBarData.length > 0 ? (
-                      <div className="h-64">
-                        <ResponsiveContainer width="100%" height="100%">
-                          <BarChart data={tokenBarData} margin={{ top: 5, right: 5, left: 5, bottom: 5 }}>
-                            <XAxis dataKey="hour" stroke={AXIS_COLOR} fontSize={10} tickLine={false} axisLine={false} tickFormatter={(v: string) => formatTimeTick(v, trendGranularity)} />
-                            <YAxis stroke={AXIS_COLOR} fontSize={10} tickLine={false} axisLine={false} tickFormatter={formatTokens} />
-                            <Tooltip
-                              contentStyle={tooltipStyle}
-                              itemStyle={{ color: tooltipStyle.color }}
-                              labelFormatter={(label: string) => {
-                                const row = tokenBarData.find(r => r.hour === label);
-                                const total = row ? (row.cached + row.uncached + row.output) : 0;
-                                return `${formatTimeTooltip(label, trendGranularity)}    ${formatTokens(total)} tokens`;
-                              }}
-                              formatter={(value: number, name: string) => {
-                                const labels: Record<string, string> = {
-                                  cached: '输入（命中缓存）',
-                                  uncached: '输入（未命中缓存）',
-                                  output: '输出',
-                                };
-                                return [formatTokens(value), labels[name] || name];
-                              }}
-                            />
-                            <Legend
-                              formatter={(value: string) => {
-                                const labels: Record<string, string> = {
-                                  cached: '输入（命中缓存）',
-                                  uncached: '输入（未命中缓存）',
-                                  output: '输出',
-                                };
-                                return labels[value] || value;
-                              }}
-                              wrapperStyle={{ fontSize: '12px' }}
-                            />
-                            <Bar dataKey="output" stackId="tokens" name="output" fill="#1e3a5f" />
-                            <Bar dataKey="uncached" stackId="tokens" name="uncached" fill="#1e40af" />
-                            <Bar dataKey="cached" stackId="tokens" name="cached" fill="#93c5fd" radius={[4, 4, 0, 0]} />
-                          </BarChart>
-                        </ResponsiveContainer>
-                      </div>
-                    ) : (
-                      <div className="h-64 flex items-center justify-center text-sm text-muted-foreground">
-                        暂无 Token 数据
-                      </div>
-                    )}
-                  </div>
-                </div>
-
-                {/* 汇总卡片 */}
-                {analysisData.length > 0 && (
-                  <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-3">
-                    <div className="bg-muted/50 rounded-lg p-3 text-center">
-                      <p className="text-xs text-muted-foreground">总请求次数</p>
-                      <p className="text-lg font-bold text-foreground mt-1">{formatCompact(analysisTotalRequests)}</p>
-                    </div>
-                    <div className="bg-muted/50 rounded-lg p-3 text-center">
-                      <p className="text-xs text-muted-foreground">输入 Token</p>
-                      <p className="text-lg font-bold text-foreground mt-1">{formatTokens(analysisTotalPrompt)}</p>
-                    </div>
-                    <div className="bg-muted/50 rounded-lg p-3 text-center">
-                      <p className="text-xs text-muted-foreground">输出 Token</p>
-                      <p className="text-lg font-bold text-foreground mt-1">{formatTokens(analysisTotalCompletion)}</p>
-                    </div>
-                    <div className="bg-muted/50 rounded-lg p-3 text-center">
-                      <p className="text-xs text-muted-foreground">总 Token</p>
-                      <p className="text-lg font-bold text-foreground mt-1">{formatTokens(analysisTotalTokensAll)}</p>
-                    </div>
-                    <div className="bg-amber-500/10 rounded-lg p-3 text-center" title="按请求发生时记录的价格统计">
-                      <p className="text-xs text-muted-foreground">费用合计（USD）</p>
-                      <p className="text-lg font-bold text-amber-600 dark:text-amber-400 mt-1">{formatCost(analysisTotalCost)}</p>
-                    </div>
-                  </div>
-                )}
-
-                {/* 结果表格 */}
-                <div className="overflow-x-auto border border-border rounded-lg">
-                  <table className="w-full text-left text-sm">
-                    <thead className="bg-muted text-muted-foreground font-medium">
-                      <tr>
-                        <th className="px-4 py-3">渠道</th>
-                        <th className="px-4 py-3">模型</th>
-                        <th className="px-4 py-3 text-right">请求次数</th>
-                        <th className="px-4 py-3 text-right">输入 Token</th>
-                        <th className="px-4 py-3 text-right">输出 Token</th>
-                        <th className="px-4 py-3 text-right">总 Token</th>
-                        <th className="px-4 py-3 text-right">费用（USD）</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-border">
-                      {analysisData.length === 0 ? (
-                        <tr>
-                          <td colSpan={7} className="px-4 py-8 text-center text-muted-foreground">
-                            {analysisLoading ? '查询中...' : '暂无数据'}
-                          </td>
-                        </tr>
-                      ) : (
-                        analysisData.map((entry, i) => (
-                          <tr key={i} className="hover:bg-muted/50 transition-colors">
-                            <td className="px-4 py-3 font-medium text-foreground">{entry.provider}</td>
-                            <td className="px-4 py-3 text-foreground font-mono text-xs">{entry.model}</td>
-                            <td className="px-4 py-3 text-right text-muted-foreground">{formatCompact(entry.request_count)}</td>
-                            <td className="px-4 py-3 text-right text-muted-foreground">{formatTokens(entry.total_prompt_tokens)}</td>
-                            <td className="px-4 py-3 text-right text-muted-foreground">{formatTokens(entry.total_completion_tokens)}</td>
-                            <td className="px-4 py-3 text-right font-mono font-bold text-foreground">{formatTokens(entry.total_tokens)}</td>
-                            <td className="px-4 py-3 text-right font-mono text-amber-600 dark:text-amber-400">{formatCost(entry.recorded_cost)}</td>
-                          </tr>
-                        ))
-                      )}
-                    </tbody>
-                  </table>
-                </div>
-              </div>
-            )}
-          </div>
-        )}
+/** 多选筛选字段：全选 / 清除，选项以标签形式平铺在凹槽里 */
+function FilterField({
+  label, options, selected, onChange, placeholder,
+}: {
+  label: string;
+  options: { value: string; label: string; title?: string }[];
+  selected: string[];
+  onChange: (value: string[]) => void;
+  placeholder: string;
+}) {
+  const values = options.map(o => o.value);
+  const all = options.length > 0 && values.every(v => selected.includes(v));
+  return (
+    <div className="f-field">
+      <label>
+        <span>{label}</span>
+        <span className="acts">
+          {options.length > 0 && (
+            <button onClick={() => onChange(all ? [] : values)}>{all ? '清除' : '全选'}</button>
+          )}
+          {selected.length > 0 && !all && (
+            <button className="muted" onClick={() => onChange([])}>清除</button>
+          )}
+        </span>
+      </label>
+      <div className="recess">
+        {options.length === 0 ? (
+          <span className="empty">{placeholder}</span>
+        ) : options.map(option => {
+          const on = selected.includes(option.value);
+          return (
+            <button
+              key={option.value}
+              className="chip"
+              aria-pressed={on}
+              title={option.title ?? option.label}
+              onClick={() => onChange(on ? selected.filter(v => v !== option.value) : [...selected, option.value])}
+            >
+              <span>{option.label}</span>
+              <X className="x" />
+            </button>
+          );
+        })}
       </div>
     </div>
+  );
+}
+
+/** 有问题的渠道默认只展示失败最多的前几个，其余折叠 */
+const HEALTH_TOP = 6;
+
+/**
+ * 渠道健康：成功率低于 95% 的渠道在前（后端已按失败次数降序），正常渠道折叠；每行可点击加入筛选。
+ * 修改原因：线上大量渠道成功率偏低时，原来全部展开会把右栏拉得很长，左栏下方留出大片空白，分布卡被挤到最底部。
+ * 修改方式：默认只显示前 HEALTH_TOP 个，其余折叠；展开后列表在卡片内部滚动，卡片高度有上限。
+ */
+function HealthCard({
+  rows, summary, onPick,
+}: {
+  rows: DashboardPayload['health'];
+  summary: DashboardMetrics;
+  onPick: (name: string) => void;
+}) {
+  const [moreOpen, setMoreOpen] = useState(false);
+  const [okOpen, setOkOpen] = useState(false);
+  const attention = rows.filter(r => r.success_rate < 0.95);
+  const healthy = rows.filter(r => r.success_rate >= 0.95).sort((a, b) => b.requests - a.requests);
+  const bad = attention.filter(r => r.success_rate < 0.85).length;
+  const hidden = Math.max(0, attention.length - HEALTH_TOP);
+  const shown = [
+    ...(moreOpen ? attention : attention.slice(0, HEALTH_TOP)),
+    ...(okOpen ? healthy : []),
+  ];
+
+  const row = (r: DashboardPayload['health'][number]) => {
+    const [cls] = statusOf(r.success_rate);
+    const color = cls === 'ok' ? 'var(--d-success)' : cls === 'warn' ? 'var(--d-warning)' : 'var(--d-danger)';
+    return (
+      <button key={r.provider} className="h-row" title="点击只看该渠道" onClick={() => onPick(r.provider)}>
+        <span className="h-name">
+          <span className={`status ${cls}`}><span className="dot" /></span>
+          <span>{r.provider}</span>
+        </span>
+        <span className="h-bar"><i style={{ width: `${(r.success_rate * 100).toFixed(1)}%`, background: color }} /></span>
+        <span className="h-req num" title={`失败 ${r.requests - r.success} 次 / 共 ${r.requests} 次尝试`}>
+          {formatCompact(r.requests - r.success)}/{formatCompact(r.requests)}
+        </span>
+        <span className={`h-rate num ${cls}`}>{formatPct(r.success_rate)}</span>
+      </button>
+    );
+  };
+
+  return (
+    <section className="card health">
+      <div className="card-h">
+        <Server className="ico" />
+        渠道健康与成功率
+        <span className="note">{rows.length} 个活跃渠道</span>
+      </div>
+      <div className="card-b health-b">
+        <div className="h-sum">
+          <div>
+            <div className="k">加权成功率</div>
+            <div className={`v num ${statusOf(summary.success_rate)[0]}`}>{formatPct(summary.success_rate)}</div>
+          </div>
+          <div>
+            <div className="k">警告</div>
+            <div className="v num warn">{attention.length - bad}</div>
+          </div>
+          <div>
+            <div className="k">异常</div>
+            <div className="v num bad">{bad}</div>
+          </div>
+        </div>
+        <div className="h-list">
+          {attention.length ? null : (
+            <div className="h-empty ok">
+              <CheckCircle2 className="ico" />
+              全部渠道正常
+            </div>
+          )}
+          {shown.length ? <div className="h-rows">{shown.map(row)}</div> : null}
+          {hidden ? (
+            <button className="h-more" onClick={() => setMoreOpen(v => !v)}>
+              <AlertCircle className="ico bad" />
+              {moreOpen ? '只看失败最多的渠道' : `其余 ${hidden} 个有失败的渠道`}
+              <ChevronDown className={`ico chev${moreOpen ? ' open' : ''}`} />
+            </button>
+          ) : null}
+          {healthy.length ? (
+            <button className="h-more" onClick={() => setOkOpen(v => !v)}>
+              <CheckCircle2 className="ico ok" />
+              {okOpen ? '收起正常渠道' : `其余 ${healthy.length} 个渠道正常`}
+              <ChevronDown className={`ico chev${okOpen ? ' open' : ''}`} />
+            </button>
+          ) : null}
+        </div>
+      </div>
+    </section>
   );
 }

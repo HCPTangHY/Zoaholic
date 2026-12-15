@@ -1,0 +1,79 @@
+button.ps-trigger {
+  display: inline-flex; align-items: center; justify-content: space-between; gap: 8px;
+  min-width: 0; width: 100%; min-height: 36px; padding: 4px 12px;
+  border: 1px solid transparent; border-radius: var(--ctrl-r); background: var(--cp-inset); color: var(--cp-fg);
+  font-size: 14px; line-height: 1.5; font-weight: 400; text-align: left; vertical-align: middle; cursor: pointer;
+}
+button.ps-trigger[data-compact] { min-height: 32px; padding-inline: 8px; gap: 4px; font-size: 12px; }
+button.ps-trigger[data-action-select] { color: var(--cp-accent); background: transparent; font-weight: 500; width: auto; }
+button.ps-trigger:enabled:hover { border-color: var(--cp-line); }
+button.ps-trigger:focus-visible { outline: 2px solid var(--cp-accent); outline-offset: -2px; }
+button.ps-trigger:disabled { opacity: .5; cursor: default; }
+button.ps-trigger[aria-invalid=true] { border-color: var(--cp-bad); }
+button.ps-trigger .ps-value { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+button.ps-trigger svg, .ps-popup svg:not(.ps-shell) { width: 16px; height: 16px; flex: none; stroke-width: 1.8; }
+button.ps-trigger .ps-chevron { color: var(--cp-muted); }
+button.ps-trigger[aria-expanded=true] .ps-chevron { transform: rotate(180deg); color: var(--cp-accent); }
+button.ps-trigger[aria-expanded=true][data-side] {
+  outline: none; border-color: transparent; background: var(--cp-paper); color: var(--cp-fg); transform: none;
+}
+button.ps-trigger[aria-expanded=true][data-side=top] { border-top-left-radius: 0; border-top-right-radius: 0; }
+button.ps-trigger[aria-expanded=true][data-side=bottom] { border-bottom-left-radius: 0; border-bottom-right-radius: 0; }
+
+/* 轮廓延伸到按钮上方。面板本身不占表单空间，滚动范围仅限选项。 */
+div.ps-popup {
+  position: fixed; inset: auto; z-index: 200; margin: 0; padding: 0; isolation: isolate;
+  display: flex; flex-direction: column; min-width: 0; width: 240px; max-height: 360px;
+  border: none; overflow: visible; background: transparent; color: var(--cp-fg); pointer-events: auto;
+  font-family: inherit; font-size: 14px; font-weight: 400; line-height: 1.5; text-align: left; white-space: normal;
+}
+.ps-popup > svg.ps-shell {
+  position: absolute; z-index: -1; left: 0; bottom: 0; width: 100%; height: calc(100% + var(--ps-height));
+  pointer-events: none; stroke: var(--cp-accent); stroke-width: 1; fill: none; overflow: visible;
+}
+.ps-popup[data-side=top] > .ps-shell { top: 0; transform: scaleY(-1); }
+.ps-popup::before {
+  position: absolute; inset: 0 1px 1px; content: ''; z-index: -2; background: var(--cp-paper);
+  border-radius: 0 0 var(--ctrl-r) var(--ctrl-r); box-shadow: 0 8px 18px rgb(12 20 33 / .1);
+}
+.ps-popup[data-side=top]::before { inset-block: 1px 0; border-radius: var(--ctrl-r) var(--ctrl-r) 0 0; box-shadow: 0 -8px 18px rgb(12 20 33 / .1); }
+.ps-popup .ps-list {
+  min-height: 0; overflow-y: auto; overscroll-behavior: contain; margin: 4px; outline: none;
+  scrollbar-width: thin; scrollbar-color: var(--cp-line) transparent;
+}
+.ps-list [role=option] {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 36px;
+  padding: 8px; cursor: pointer; border-radius: var(--sub-r); overflow-wrap: anywhere;
+}
+.ps-list [role=option] small { display: block; font-size: 12px; color: var(--cp-muted); font-weight: 400; }
+.ps-list [aria-selected=true] { font-weight: 600; color: var(--cp-accent); }
+.ps-list [aria-disabled=true] { opacity: .48; cursor: default; }
+.ps-list [data-current] { background: var(--cp-inset); }
+.ps-list [role=option]:not([aria-disabled=true]):hover { color: var(--cp-accent); }
+.ps-list .ps-group,.ps-list .ps-empty { font-size: 12px; padding: 8px 8px 4px; color: var(--cp-muted); }
+.ps-list .ps-empty { padding-block: 16px; text-align: center; }
+.ps-list .ps-group:not(:first-child) { border-top: 1px solid var(--cp-subtle); margin-top: 4px; }
+.ps-search,.ps-actions { display: flex; align-items: center; flex: none; gap: 8px; margin-inline: 12px; color: var(--cp-muted); }
+.ps-search { min-height: 40px; border-bottom: 1px solid var(--cp-subtle); }
+.ps-popup .ps-search input { background: transparent; flex: 1; min-width: 0; padding: 8px 0; border: 0; outline: none; color: var(--cp-fg); font-size: 14px; }
+.ps-popup .ps-search input:focus-visible { outline: none; }
+.ps-popup .ps-search:focus-within { color: var(--cp-accent); }
+.ps-actions { border-top: 1px solid var(--cp-subtle); font-size: 12px; }
+.ps-actions > span { margin-right: auto; }
+.ps-popup .ps-actions button { min-height: 36px; padding: 0 4px; color: var(--cp-accent); font-weight: 500; }
+.ps-actions button:disabled { opacity: .45; cursor: default; }
+.ps-actions button:enabled:hover { text-decoration: underline; }
+.ps-actions button:focus-visible { outline: 2px solid var(--cp-accent); outline-offset: -2px; }
+@media (max-width: 767px), (pointer: coarse) {
+  button.ps-trigger, button.ps-trigger[data-compact] { min-height: 40px; }
+  .ps-popup .ps-search input { font-size: 16px; }
+  .ps-popup .ps-actions { gap: 4px; margin-inline: 8px; }
+  .ps-popup .ps-actions button { white-space: nowrap; }
+  .ps-list [role=option], .ps-popup .ps-actions button { min-height: 44px; }
+}
+@media (prefers-reduced-motion:no-preference) {
+  button.ps-trigger { transition: background-color .15s, border-color .15s, color .15s; }
+  button.ps-trigger .ps-chevron { transition: transform .15s; }
+  .ps-popup .ps-list { animation: ps-options .15s ease-out; }
+}
+@keyframes ps-options { from { opacity: 0; } }

@@ -1,10 +1,10 @@
 import { memo, useEffect, useRef, useState } from 'react';
-import { AlertCircle, ArrowDown, ChevronDown, ChevronRight, FileText, Flag, KeyRound, RefreshCw,
-  RotateCcw, Search, Server, SlidersHorizontal, X } from 'lucide-react';
+import { AlertCircle, ArrowDown, ChevronDown, ChevronRight, Clock, FileText, Flag, Globe, KeyRound, RefreshCw,
+  RotateCcw, Search, Server, SlidersHorizontal, X, Zap } from 'lucide-react';
 import { apiFetch } from '../lib/api';
 import { PlaneUnion } from './channels/components/PlaneUnion';
 import { PayloadView, RetryPath } from './logs/PayloadView';
-import { appendLogs, emptyFilters, keyLabel, metrics, pageSize, searchParams, statuses, type Filters, type LogEntry } from './logs/records';
+import { appendLogs, emptyFilters, keyLabel, metrics, pageSize, searchParams, statusClass, statuses, type Filters, type LogEntry } from './logs/records';
 import './logs/Logs.css';
 
 const presets = [[1, '1 小时'], [6, '6 小时'], [24, '24 小时'], [72, '3 天'], [168, '7 天']] as const;
@@ -22,13 +22,14 @@ function LogDetails({ detailLog }: { detailLog: LogEntry }) {
     ['日志 ID', String(detailLog.id)], ['请求时间', new Date(detailLog.timestamp).toLocaleString('zh-CN')],
     ['请求路径', detailLog.endpoint], ['客户端 IP', detailLog.client_ip],
     ['渠道', channel(detailLog)], ['渠道 ID', detailLog.provider_id], ['调用方密钥', keyName(detailLog)], ['分组', detailLog.api_key_group],
-    ['输入', `${number.format(m.input)}（未命中 ${number.format(m.uncached)}）`], ['输出', number.format(m.output)],
-    ['缓存命中', [number.format(m.cached), m.hitRate].filter(Boolean).join(' · ')], ['缓存写入', number.format(detailLog.cache_creation_tokens ?? 0)],
-    ['总耗时 / 首响', `${seconds(detailLog.process_time)} / ${seconds(detailLog.first_response_time)}`], ['输出速度', m.speed],
-    ['总 Token', number.format(detailLog.total_tokens ?? (m.input + m.output))], ['费用', m.cost],
+    ['输入', `${number.format(m.input)}（未命中 ${number.format(m.uncached)}）`], ['输出', number.format(m.output), 'lg-output'],
+    ['缓存命中', [number.format(m.cached), m.hitRate].filter(Boolean).join(' · '), m.cached ? 'lg-hit' : undefined],
+    ['缓存写入', number.format(detailLog.cache_creation_tokens ?? 0)],
+    ['总耗时 / 首响', `${seconds(detailLog.process_time)} / ${seconds(detailLog.first_response_time)}`], ['输出速度', m.speed, m.speedClass],
+    ['总 Token', number.format(detailLog.total_tokens ?? (m.input + m.output))], ['费用', m.cost, m.cost === '—' ? undefined : 'lg-fee'],
   ];
   return <>
-    <dl className="lg-facts">{facts.map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value || '—'}</dd></div>)}</dl>
+    <dl className="lg-facts">{facts.map(([label, value, tone]) => <div key={label}><dt>{label}</dt><dd className={tone ?? undefined}>{value || '—'}</dd></div>)}</dl>
     {detailLog.retry_path && <RetryPath log={detailLog} />}
     {expiry && <p className="lg-note">原始数据过期时间 {new Date(expiry).toLocaleString('zh-CN')}</p>}
     <PayloadView log={detailLog} />
@@ -64,7 +65,7 @@ const LogRow = memo(function LogRow({ log }: { log: LogEntry }) {
     onClick={() => { setOpen(!open); setFailed(false); }}>
     <span className="lg-identity" data-plane-active={open || undefined}>
       {open ? <ChevronDown /> : <ChevronRight />}
-      <span className={`lg-code${log.success ? '' : ' lg-bad'}`} title={status}><span className="sr-only">{status}</span>{log.status_code || status}</span>
+      <span className={statusClass(log.success, log.status_code)} title={status}><span className="sr-only">{status}</span>{log.status_code || status}</span>
       <span className="lg-model">
         <span><strong title={model}>{model}</strong>
           {log.is_flagged && <Flag aria-label="已标记" />}
@@ -74,13 +75,19 @@ const LogRow = memo(function LogRow({ log }: { log: LogEntry }) {
       </span>
     </span>
     <span className="lg-time" title={date.toLocaleString('zh-CN')}>{time.format(date)}<small>{day.format(date)}</small></span>
-    <span className="lg-key" title={key}><span>{key}</span><small title={log.client_ip || ''}>{log.client_ip || '—'}</small></span>
-    <span className="lg-tokens" title={`输入 ${m.input}，缓存命中 ${m.cached}，写入 ${log.cache_creation_tokens || 0}，输出 ${m.output}`}>
-      <span>{number.format(m.input)} → {number.format(m.output)}</span>
-      <small>{m.cached ? `命中 ${number.format(m.cached)} ${m.hitRate}` : `总计 ${number.format(log.total_tokens ?? (m.input + m.output))}`}</small>
+    <span className="lg-key" title={key}>
+      <span><KeyRound aria-hidden="true" />{key}</span>
+      <small title={log.client_ip || ''}><Globe aria-hidden="true" />{log.client_ip || '—'}</small>
     </span>
-    <span className="lg-duration">{seconds(log.process_time)}<small>首响 {seconds(log.first_response_time)}</small></span>
-    <span className="lg-cost" title={`输入 $${log.prompt_price ?? 0}/M · 输出 $${log.completion_price ?? 0}/M`}>{m.speed}<small>{m.cost}</small></span>
+    <span className="lg-tokens" title={`输入 ${m.input}，缓存命中 ${m.cached}，写入 ${log.cache_creation_tokens || 0}，输出 ${m.output}`}>
+      <span>{number.format(m.input)} → <span className="lg-output">{number.format(m.output)}</span></span>
+      <small className={m.cached ? 'lg-hit' : undefined}>{m.cached ? `命中 ${number.format(m.cached)} ${m.hitRate}` : `总计 ${number.format(log.total_tokens ?? (m.input + m.output))}`}</small>
+    </span>
+    <span className="lg-duration"><Clock aria-hidden="true" />{seconds(log.process_time)}<small>首响 {seconds(log.first_response_time)}</small></span>
+    <span className="lg-cost" title={`输入 $${log.prompt_price ?? 0}/M · 输出 $${log.completion_price ?? 0}/M`}>
+      <span className={m.speedClass}>{m.speed !== '—' && <Zap aria-hidden="true" />}{m.speed}</span>
+      <small className={m.cost === '—' ? undefined : 'lg-fee'}>{m.cost}</small>
+    </span>
   </button>;
   return <PlaneUnion className={`lg-row${open ? ' lg-expanded' : ''}`} header={header}>
     {open && <div id={`log-${log.id}`} className="lg-details">

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { build } from 'esbuild';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const frontendRoot = path.resolve(__dirname, '..');
@@ -11,7 +12,30 @@ const typesSource = readFileSync(path.resolve(frontendRoot, 'src/pages/channels/
 const interceptorSource = readFileSync(path.resolve(frontendRoot, 'src/components/InterceptorSheet.tsx'), 'utf8');
 const pipelineSource = readFileSync(path.resolve(frontendRoot, 'src/pages/channels/components/PipelineView.tsx'), 'utf8');
 
-// Key 行身份必须独立于数组下标，防止删除中间项后复用被删项的 DeferredInput/交互状态。
+// 单个带备注的密钥保存时没有外层数组，列表统计与编辑器必须按同一格式读取。
+const { outputFiles } = await build({
+  entryPoints: [path.resolve(frontendRoot, 'src/pages/channels/utils.ts')],
+  bundle: true, write: false, platform: 'node', format: 'esm',
+});
+const { readProviderKeys, parseProviderKey, serializeProviderKeys, summarizeKeys } = await import(`data:text/javascript;base64,${Buffer.from(outputFiles[0].contents).toString('base64')}`);
+for (const api of ['demo', { demo: '备注' }, { '!demo': '停用' }]) {
+  assert.deepEqual(readProviderKeys({ api }), [api]);
+  assert.deepEqual(readProviderKeys({ api: [api] }), [api]);
+  assert.deepEqual(serializeProviderKeys(readProviderKeys({ api }).map(parseProviderKey)), api);
+}
+assert.deepEqual(readProviderKeys({ api: '', api_keys: ['legacy'] }), ['legacy']);
+assert.deepEqual(readProviderKeys({ api: [] }), []);
+assert.deepEqual(readProviderKeys({ api: '  ' }), []);
+assert.deepEqual(parseProviderKey({ '!demo': '备注' }), { key: 'demo', label: '备注', disabled: true });
+const keys = ['ok', { '!disabled': '备注' }, 'cooling', 'auto', ''].map(parseProviderKey);
+assert.deepEqual(serializeProviderKeys([{ key: ' ', disabled: true }]), '');
+assert.deepEqual(serializeProviderKeys(keys), ['ok', { '!disabled': '备注' }, 'cooling', 'auto']);
+assert.deepEqual(summarizeKeys(keys, {
+  auto_disabled: [{ key: 'disabled' }, { key: 'auto' }, { key: 'removed' }],
+  cooling: [{ key: 'auto' }, { key: 'cooling' }],
+}), { total: 4, available: 1, configured: 1, automatic: 1, temporary: 1 });
+
+// Key 行身份必须独立于数组下标，防止删除中间项后复用被删项的输入和交互状态。
 assert.match(typesSource, /_clientId: string;/, 'ApiKeyObj 应包含仅前端稳定身份');
 assert.match(hookSource, /createApiKeyClientId\(\)/, '读取和新增 Key 时应生成稳定身份');
 assert.match(editorSource, /key=\{keyObj\._clientId\}/, '完整行和机房卡片应使用稳定身份作为 React key');
@@ -30,8 +54,9 @@ assert.match(interceptorSource, /渠道配置（JSON）/, 'InterceptorSheet 应�
 assert.match(interceptorSource, /providerConfigText/, 'InterceptorSheet 应维护渠道配置文本状态');
 assert.match(interceptorSource, /preferences_patch\[meta\.key\] = JSON\.parse\(t\)/, '渠道配置保存时应解析 JSON 写入 preferences_patch');
 
-// Pipeline 应保留紧凑插件卡片和可视化参数表单。
-assert.match(pipelineSource, /className="bg-card border border-border rounded-md px-3 py-2"/, 'Pipeline 应保留原有紧凑插件卡片');
+// 未展开的插件只显示一行，选中后与参数编辑区共用轮廓。
+assert.match(pipelineSource, /<PlaneUnion className="cp-plugin-open" header=\{row\}/, '选中的插件应就地展开');
+assert.match(pipelineSource, /data-plane-active=\{open \|\| undefined\} aria-expanded=\{open\}/, '插件按钮应标记展开状态');
 assert.match(pipelineSource, /<PluginParamsForm/, 'Pipeline 应使用可视化参数表单');
 assert.match(pipelineSource, /params_schema/, 'Pipeline 应读取插件 metadata.params_schema');
 

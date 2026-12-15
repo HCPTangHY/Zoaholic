@@ -17,18 +17,15 @@ function sliceBetween(source, startMarker, endMarker, fromIndex = 0) {
   return source.slice(start, end);
 }
 
-// 修改原因：Channels.tsx 拆分后，OAuth 导入/手动回调弹窗位于 ChannelsPage.tsx。
-// 修改方式：弹窗通过 createPortal 渲染到 body，并在遮罩容器添加 tabIndex={-1}。
-// 目的：避免 OAuth 弹窗被当作 body 第一个可聚焦元素自动聚焦，同时继续阻止主编辑器触屏误触关闭。
-const importModal = sliceBetween(pageSource, '{importModalIdx !== null && createPortal(', '{oauthManualState !== null && createPortal(');
-assert.match(importModal, /tabIndex=\{-1\}/, 'OAuth 导入弹窗遮罩应禁止自动聚焦');
-assert.match(importModal, /fixed inset-0 z-\[100\]/, 'OAuth 导入弹窗应覆盖主编辑器');
-
-const manualModalStart = pageSource.indexOf('{oauthManualState !== null && createPortal(');
-assert.notEqual(manualModalStart, -1, '应保留 OAuth 手动回调弹窗');
-const manualModal = pageSource.slice(manualModalStart, manualModalStart + 3000);
-assert.match(manualModal, /tabIndex=\{-1\}/, 'OAuth 手动回调弹窗遮罩应禁止自动聚焦');
-assert.match(manualModal, /fixed inset-0 z-\[100\]/, 'OAuth 手动回调弹窗应覆盖主编辑器');
+// 改变主抽屉的 modal 属性会让 Radix 重建内容、重置页签并抢走输入框焦点。
+assert.doesNotMatch(editorSource, /modal=\{!?isOAuthOverlayOpen\}/);
+const oauth = sliceBetween(pageSource, '<Dialog.Root open={importingToken || oauthManualState !== null}', '</Dialog.Root>');
+assert.match(oauth, /<Dialog.Portal>[\s\S]*<Dialog.Overlay className="fixed inset-0 z-\[100\][\s\S]*<Dialog.Content[^>]*z-\[101\]/);
+assert.match(oauth, /<textarea[^>]*value=\{importToken\}/);
+assert.match(oauth, /<input[^>]*value=\{manualUrl\}/);
+assert.match(oauth, /onClick=\{importingToken \? doImport : doManualExchange\}/);
+assert.ok(oauth.indexOf('<textarea') < oauth.indexOf('<Dialog.Close') && oauth.indexOf('<input') < oauth.indexOf('<Dialog.Close'),
+  '导入和手动授权的首个可聚焦控件均应为输入框');
 
 // 移动端打开渠道编辑弹窗时，应锁定 Layout 的 <main> 滚动容器阻止背景回弹。
 // 滚动锁实现位于 hooks/useChannelEditor.tsx。

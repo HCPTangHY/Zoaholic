@@ -22,21 +22,30 @@ const displayValue = (value: unknown): string => {
 function InheritedValue({ value, label }: { value: unknown; label: string }) {
   if (value === undefined || value === null) return <span className="text-muted-foreground">上级未设置</span>;
   if (Array.isArray(value)) {
-    if (!value.length) return <span className="text-muted-foreground">{label === '模型权限' || label === '分组' ? '无授权项' : '未配置项目'}</span>;
-    return <div className="flex flex-wrap gap-2">{value.map((item, index) => <span key={index} className="max-w-full break-words rounded-md border border-border bg-background px-2 py-1 text-xs">{displayValue(item)}</span>)}</div>;
+    if (!value.length) return <span>{label === '模型权限' || label === '分组' ? '无授权项' : '未配置项目'}</span>;
+    return <div className="ke-values">{value.map((item, index) => {
+      if (label === '配额规则' && item && typeof item === 'object' && typeof item.limit === 'string') {
+        const dimensions = Array.isArray(item.group_by) ? item.group_by.map((key: string) => key === 'model' ? '模型' : key === 'ip' ? 'IP' : key).join(' × ') : '';
+        return <span key={index} title={displayValue(item)}>{item.label || item.measure} · {dimensions || '整条密钥'} · {item.limit}</span>;
+      }
+      return <span key={index}>{displayValue(item)}</span>;
+    })}</div>;
   }
-  if (typeof value === 'object') return <dl className="space-y-2">{Object.entries(value).map(([key, item]) => <div key={key} className="flex flex-wrap justify-between gap-2"><dt className="text-muted-foreground">{key}</dt><dd className="break-words">{displayValue(item)}</dd></div>)}</dl>;
+  if (typeof value === 'object') return <div className="ke-values">{Object.entries(value).map(([key, item]) => <span key={key}>{key} · {displayValue(item)}</span>)}</div>;
   return <span>{displayValue(value)}</span>;
 }
 
 export function InheritedKeyField({ label, inherited, hasParent, parentName, value, onOverride, onInherit, children }: Props) {
-  return <div className="space-y-3">
-    {hasParent && <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-      <span className="text-muted-foreground">{label} · {inherited ? `继承自「${parentName}」` : '独立配置'}</span>
-      <button type="button" onClick={inherited ? onOverride : onInherit} className="rounded-md border border-border px-2 py-1 text-foreground transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary">
-        {inherited ? '改为独立配置' : '恢复继承'}
-      </button>
-    </div>}
-    {inherited ? <div aria-label={`${label}继承值，只读`} className="rounded-lg border border-border bg-muted/30 p-3 text-sm leading-relaxed"><InheritedValue value={value} label={label} /></div> : children}
+  return <div className="ke-field" data-inherited={inherited || undefined}>
+    <div className="ke-field-head">
+      <strong>{label}</strong>
+      {hasParent && <>
+        <span title={inherited ? parentName : undefined}>{inherited ? `继承自 ${parentName}` : '独立配置'}</span>
+        <button type="button" className="ke-link" onClick={inherited ? onOverride : onInherit}>
+          {inherited ? '改为独立配置' : '恢复继承'}
+        </button>
+      </>}
+    </div>
+    {inherited ? <div aria-label={`${label}继承值，只读`} className="ke-readonly"><InheritedValue value={value} label={label} /></div> : children}
   </div>;
 }

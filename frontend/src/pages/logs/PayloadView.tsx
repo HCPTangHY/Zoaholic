@@ -4,20 +4,20 @@ import { Bot, Braces, Check, ChevronDown, ChevronRight, Code2, Copy, FileText, K
 import Markdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { PlaneUnion } from '../channels/components/PlaneUnion';
-import { attempts, type LogEntry } from './records';
+import { attempts, statusClass, type LogEntry } from './records';
 import { parsePayload, pretty, type Payload } from './payload';
 import './PayloadView.css';
 
 type Mode = '解析' | '格式化' | '原文';
 type Variant = 'request' | 'response' | 'headers';
 const fields = [
-  ['request_body', '客户端请求体', 'request', true],
-  ['response_body', '客户端响应体', 'response', true],
-  ['request_headers', '客户端请求头', 'headers', false],
-  ['upstream_request_headers', '上游请求头', 'headers', false],
-  ['upstream_request_body', '上游请求体', 'request', false],
-  ['upstream_response_headers', '上游响应头', 'headers', false],
-  ['upstream_response_body', '上游响应体', 'response', false],
+  ['request_headers', '客户端请求头', 'headers'],
+  ['request_body', '客户端请求体', 'request'],
+  ['upstream_request_headers', '上游请求头', 'headers'],
+  ['upstream_request_body', '上游请求体', 'request'],
+  ['upstream_response_headers', '上游响应头', 'headers'],
+  ['upstream_response_body', '上游响应体', 'response'],
+  ['response_body', '客户端响应体', 'response'],
 ] as const;
 
 function CopyButton({ text, label }: { text: string; label: string }) {
@@ -155,8 +155,8 @@ function Parsed({ data, parsed, headers }: { data: string; parsed: Payload | nul
   </>;
 }
 
-function Field({ title, data, variant, initial }: { title: string; data: string; variant: Variant; initial: boolean }) {
-  const [open, setOpen] = useState(initial);
+function Field({ title, data, variant }: { title: string; data: string; variant: Variant }) {
+  const [open, setOpen] = useState(false);
   const [mode, setMode] = useState<Mode>('解析');
   const dialog = useRef<HTMLDialogElement>(null);
   const [reading, setReading] = useState(false);
@@ -188,9 +188,9 @@ function Field({ title, data, variant, initial }: { title: string; data: string;
 
 export function PayloadView({ log }: { log: LogEntry }) {
   if (!fields.some(([key]) => log[key])) return <p className="lg-note">没有可用的请求和响应原文。</p>;
-  return <div className="lg-flows">{fields.map(([key, title, variant, initial]) => {
+  return <div className="lg-flows">{fields.map(([key, title, variant]) => {
     const data = log[key];
-    return data ? <Field key={key} title={title} data={data} variant={variant} initial={initial} />
+    return data ? <Field key={key} title={title} data={data} variant={variant} />
       : <p className="lg-missing" key={key}>{title}<span>未记录</span></p>;
   })}</div>;
 }
@@ -201,8 +201,8 @@ export function RetryPath({ log }: { log: LogEntry }) {
   if (!path.length) return null;
   return <section className="lg-retry"><h3><Route />重试路径<small>{path.length} 次尝试 · {path.length - 1} 次重试</small></h3>
     <ol>{path.map((hop, i) => <li key={i}>
-      <i>{i + 1}</i><div><strong>{hop.provider}</strong><span className="lg-up-key"><KeyRound />{hop.key || 'Key 未记录'}</span></div>
-      <div><code className={`lg-code${hop.success ? '' : ' lg-bad'}`}>{hop.code ?? '—'}</code>
+      <i>{i + 1}</i><div><strong>{hop.provider}</strong><span className="lg-up-key"><KeyRound />{hop.key || (hop.legacy ? '旧日志未记录 Key 编号' : '无可用 Key 编号')}</span></div>
+      <div><code className={statusClass(hop.success, hop.code)}>{hop.code ?? '—'}</code>
         <span>{hop.success ? '请求成功' : hop.error || '请求失败'}</span></div>
     </li>)}</ol>
   </section>;

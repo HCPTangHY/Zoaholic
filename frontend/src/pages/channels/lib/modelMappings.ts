@@ -89,6 +89,15 @@ export function serializeProviderModels(
   return result;
 }
 
+/** 已选预览与保存顺序一致。重定向按原配置排列，取消选择时一并移除。 */
+export function selectedProviderModels(order: string[], mappings: ModelMapping[], selected: ReadonlySet<string>) {
+  const kept = mappings.filter(m => selected.has(m.to.trim()));
+  const targets = getAliasMapFromMappings(kept);
+  const models = order.filter(model => selected.has(model) && !targets.has(model));
+  models.push(...targets.keys());
+  return { models, mappings: kept };
+}
+
 /** 删除芯片时同步移除绑定到该上游模型的重定向映射，避免保存时从 mappings 复活。 */
 export function removeProviderModelChip(
   models: string[],

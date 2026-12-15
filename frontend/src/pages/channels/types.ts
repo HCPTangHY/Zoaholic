@@ -36,6 +36,8 @@ export interface SubChannelFormData {
   token_url?: string;
   model_prefix?: string;
   _collapsed?: boolean;
+  /** 仅供主渠道编辑器暂存尚未确认的模型名，不参与序列化。 */
+  _modelInput?: string;
 }
 
 export interface ProviderFormData {

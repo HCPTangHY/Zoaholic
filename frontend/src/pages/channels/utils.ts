@@ -15,6 +15,50 @@ export const SCHEDULE_ALGORITHMS = [
   { value: 'sticky_ip', label: 'IP 粘滞 (Sticky IP)' },
 ];
 
+/** 保存单个带备注的密钥时，api 是 {密钥: 备注}，不再带外层数组。 */
+export function readProviderKeys({ api, api_keys }: { api?: unknown; api_keys?: unknown }): unknown[] {
+  if (Array.isArray(api)) return api;
+  if (typeof api === 'string' && api.trim()) return [api.trim()];
+  if (api && typeof api === 'object' && Object.keys(api).length === 1) return [api];
+  return Array.isArray(api_keys) ? api_keys : [];
+}
+
+export function parseProviderKey(raw: unknown): Omit<ApiKeyObj, '_clientId'> {
+  const entries = raw && typeof raw === 'object' && !Array.isArray(raw) ? Object.entries(raw) : [];
+  const [value, label] = entries.length === 1 ? entries[0] : [raw, undefined];
+  const key = String(value ?? '').trim();
+  return { key: key.replace(/^!/, ''), disabled: key.startsWith('!'), label: label ? String(label).trim() : undefined };
+}
+
+export function serializeProviderKeys(keys: Omit<ApiKeyObj, '_clientId'>[]) {
+  const entries: (string | Record<string, string>)[] = [];
+  for (const item of keys) {
+    const key = item.key.trim();
+    if (!key) continue;
+    const raw = item.disabled ? `!${key}` : key;
+    entries.push(item.label ? { [raw]: item.label } : raw);
+  }
+  return entries.length > 1 ? entries : entries[0] ?? '';
+}
+
+// 配置停用、自动停用、普通冷却按优先级计数，不能重复扣减同一项。
+export function summarizeKeys(keys: Pick<ApiKeyObj, 'key' | 'disabled'>[], status?: {
+  auto_disabled?: { key: string }[]; cooling?: { key: string }[];
+}) {
+  const disabled = new Set(status?.auto_disabled?.map(entry => entry.key));
+  const cooling = new Set(status?.cooling?.map(entry => entry.key));
+  let total = 0, configured = 0, automatic = 0, temporary = 0;
+  for (const item of keys) {
+    const key = item.key.trim();
+    if (!key) continue;
+    total++;
+    if (item.disabled) configured++;
+    else if (disabled.has(key)) automatic++;
+    else if (cooling.has(key)) temporary++;
+  }
+  return { total, available: total - configured - automatic - temporary, configured, automatic, temporary };
+}
+
 export function readBooleanPreference(value: any): boolean {
   // 修改原因：后端新增 pool_sharing 布尔开关，旧配置中也可能存在字符串形式的布尔值。
   // 修改方式：统一把 true/1/yes/on 转为 true，其余值按 JavaScript 布尔语义处理。

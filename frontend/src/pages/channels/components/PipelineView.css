@@ -1,0 +1,285 @@
+/* 选中的流水线节点和下方编辑区共用一个轮廓。 */
+.cp-pipeline {
+  min-width: 0;
+  container: pipeline / inline-size;
+  color: var(--cp-fg);
+  font-size: 14px;
+}
+.cp-pipe-heading, .cp-rule-end, .cp-rule-options {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+.cp-pipe-heading { min-height: 28px; margin-bottom: 8px; }
+.cp-pipe-heading h3 { flex: none; font-size: 14px; font-weight: 600; }
+.cp-pipeline button:where(:not(.ps-trigger)) {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-width: 0;
+  border-radius: var(--sub-r);
+  white-space: nowrap;
+  transition: background-color .15s, color .15s;
+}
+.cp-pipeline button:where(:not(.ps-trigger)):disabled { opacity: .35; cursor: not-allowed; }
+.cp-pipeline button:not(.ps-trigger):focus-visible { outline: 2px solid var(--cp-accent); outline-offset: -2px; }
+.cp-pipeline button:where(:not(.ps-trigger)) svg, .cp-rule-grip svg { flex: none; width: 16px; height: 16px; }
+.cp-pipe-link { min-height: 28px; color: var(--cp-accent); }
+.cp-pipe-link:hover { text-decoration: underline; text-underline-offset: 4px; }
+.cp-stages {
+  display: flex;
+  align-items: flex-start;
+  min-width: 0;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  scrollbar-width: none;
+}
+.cp-stages::-webkit-scrollbar { display: none; }
+.cp-stages button {
+  position: relative;
+  flex: none;
+  flex-direction: column;
+  width: 68px;
+  height: 60px;
+  padding: 12px 0 4px;
+  font-size: 12px;
+  color: var(--cp-muted);
+}
+.cp-stages button svg { width: 20px; height: 20px; }
+.cp-stages button:hover, .cp-plugin-row > button:hover { color: var(--cp-fg); }
+.cp-stages button[aria-pressed=true], .cp-plugin-row > button[aria-expanded=true] { color: var(--cp-accent); font-weight: 600; }
+.cp-stages b {
+  position: absolute;
+  top: 0;
+  right: 0;
+  min-width: 17px;
+  height: 17px;
+  padding-inline: 2px;
+  font: 600 11px/17px var(--cp-mono);
+  border-radius: var(--sub-r);
+  background: var(--cp-inset);
+}
+.cp-stages [aria-pressed=true] b { background: var(--cp-accent); color: var(--cp-paper); }
+.cp-wire { flex: 1; min-width: 8px; height: 1px; margin-top: 20px; background: var(--cp-line); }
+.cp-pipe-plane > .channel-plane-body { padding: 12px; }
+.cp-pipe-empty { color: var(--cp-muted); font-size: 12px; text-align: center; padding: 12px; }
+.cp-pipeline .cp-pipe-text, .cp-headers input {
+  display: block;
+  width: 100%;
+  min-width: 0;
+  padding: 8px;
+  border: 1px solid var(--cp-line);
+  border-radius: var(--ctrl-r);
+  font: 12px/1.5 var(--cp-mono);
+  background: var(--cp-paper);
+}
+.cp-pipeline .cp-pipe-text { margin-top: 8px; resize: vertical; }
+.cp-headers > div { display: flex; align-items: center; gap: 8px; margin-block: 8px; }
+.cp-headers input { flex: 1; height: 32px; }
+.cp-headers input:focus, .cp-pipeline .cp-pipe-text:focus, .cp-plugin-open :is(input,textarea):focus {
+  outline: 1px solid var(--cp-accent);
+  outline-offset: -1px;
+}
+
+/* 内联插件只在展开时连接配置区，参数仍由公共表单渲染。 */
+.cp-plugin-row { display: flex; gap: 4px; align-items: center; min-height: 36px; }
+.cp-plugin-row + .cp-plugin-row { border-top: 1px solid var(--cp-line); }
+.cp-plugin-row > button { max-width: 70%; padding: 0 8px 0 4px; min-height: 36px; font-weight: 500; }
+.cp-plugin-row > button span, .cp-plugin-value { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.cp-plugin-value { min-width: 0; font-size: 12px; color: var(--cp-muted); }
+.cp-plugin-row .cp-plugin-value { flex: 1; }
+.cp-pipeline .cp-plugin-open { --cp-fill: var(--cp-paper); margin-bottom: 4px; }
+.cp-plugin-open > .channel-plane-body { padding: 8px 12px 12px; overflow-wrap: anywhere; }
+.cp-plugin-open :is(input,textarea) { max-width: 100%; min-width: 0; min-height: 32px; font-size: 12px; }
+.cp-plugin-open :is(label,button):where(:not(.ps-trigger)) { font-size: 12px; }
+.cp-plugin-open .cp-pipe-link { margin-top: 8px; white-space: normal; }
+.cp-plugin-menu {
+  z-index: 110;
+  width: min(288px, calc(100vw - 16px));
+  max-height: min(288px, var(--radix-dropdown-menu-content-available-height));
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 4px;
+  font-size: 14px;
+  color: var(--cp-fg);
+  background: var(--cp-paper);
+  border: 1px solid var(--cp-line);
+  border-radius: var(--ctrl-r);
+  box-shadow: 0 8px 24px hsl(var(--foreground) / .1);
+}
+.cp-plugin-menu > div { padding: 8px; overflow-wrap: anywhere; }
+.cp-plugin-menu [role=menuitem] { cursor: pointer; border-radius: var(--sub-r); }
+.cp-plugin-menu [data-highlighted] { background: var(--cp-inset); outline: none; }
+.cp-plugin-menu small { display: block; font-size: 12px; color: var(--cp-muted); }
+.cp-plugin-menu .cp-configure { color: var(--cp-accent); }
+
+/* 所有规则共用同一个底框。规则行只用细线分隔。 */
+.cp-key-rules { container: key-rules / inline-size; min-width: 0; font-size: 12px; }
+.cp-segment {
+  display: inline-flex;
+  flex: none;
+  padding: 2px;
+  background: var(--cp-inset);
+  border: 1px solid var(--cp-subtle);
+  border-radius: var(--ctrl-r);
+}
+.cp-segment button { height: 26px; padding-inline: 8px; font-size: 12px; color: var(--cp-muted); }
+.cp-segment button:hover, .cp-add-map:hover { color: var(--cp-accent); }
+.cp-segment button[aria-pressed=true] {
+  font-weight: 600;
+  color: var(--cp-fg);
+  background: var(--cp-paper);
+  box-shadow: 0 1px 2px hsl(var(--foreground) / .12);
+}
+.cp-segment [data-policy=disable][aria-pressed=true], .cp-rule-action[data-action="-1"] .ps-trigger { color: var(--cp-bad); }
+.cp-segment [data-policy=force][aria-pressed=true] { color: var(--cp-ok); }
+.cp-presets { background: var(--cp-paper); border-color: var(--cp-line); }
+.cp-presets button { height: 24px; }
+.cp-presets [aria-pressed=true] { color: var(--cp-accent); background: var(--cp-inset); box-shadow: none; }
+.cp-rule-list { overflow: hidden; border: 1px solid var(--cp-line); border-radius: var(--ctrl-r); background: var(--cp-paper); }
+.cp-rule {
+  --grip: 32px;
+  --kind: 92px;
+  --space: 8px;
+  --indent: calc(var(--grip) + var(--space));
+  display: grid;
+  grid-template-columns: minmax(0,1fr) auto;
+  gap: 4px var(--space);
+  align-items: center;
+  padding: 8px 12px;
+  min-width: 0;
+  transition: background-color .15s;
+}
+.cp-rule + .cp-rule { border-top: 1px solid var(--cp-subtle); }
+.cp-rule:focus-within { background: color-mix(in srgb, var(--cp-accent) 4%, var(--cp-paper)); }
+.cp-rule[data-dragging] { opacity: .5; }
+.cp-rule[data-drop] { background: color-mix(in srgb, var(--cp-accent) 10%, var(--cp-paper)); }
+.cp-condition, .cp-rule-action, .cp-order, .cp-rule-grip, .cp-rule-time, .cp-remap, .cp-remap label {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  gap: var(--space, 4px);
+}
+.cp-rule-grip {
+  flex: none;
+  justify-content: center;
+  width: var(--grip);
+  height: 32px;
+  gap: 4px;
+  cursor: grab;
+  color: var(--cp-muted);
+  user-select: none;
+  font-family: var(--cp-mono);
+}
+.cp-rule-grip svg { width: 12px; }
+.cp-rule-grip:active { cursor: grabbing; }
+.cp-order { flex: none; gap: 0; margin-left: auto; }
+.cp-pipeline .cp-order button, .cp-pipeline .cp-remove { flex: none; height: 32px; width: 32px; color: var(--cp-muted); }
+.cp-pipeline .cp-order button:not(:disabled):hover, .cp-add-map:hover { background: var(--cp-inset); color: var(--cp-accent); }
+.cp-pipeline .cp-remove:hover, .cp-pipeline .cp-order button.cp-remove:hover { color: var(--cp-bad); }
+.cp-pipeline .cp-rule input {
+  min-width: 0;
+  height: 32px;
+  font-size: 13px;
+  border-radius: var(--ctrl-r);
+  border: 1px solid transparent;
+  background: transparent;
+  padding-inline: 8px;
+}
+.cp-rule .ps-trigger { width: var(--kind); flex: none; font-weight: 500; padding-inline: 8px; gap: 4px; }
+.cp-condition > .ps-trigger:where([aria-expanded=false]) { background: transparent; border-color: transparent; }
+.cp-rule input { font-family: var(--cp-mono); color: var(--cp-fg); }
+.cp-condition-values, .cp-rule-rest { flex: 1; min-width: 0; }
+.cp-condition-values { display: grid; gap: 4px; }
+.cp-rule-rest { color: var(--cp-muted); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.cp-pipeline .cp-rule .cp-condition input, .cp-pipeline .cp-rule-rest {
+  border-left: 1px solid var(--cp-line);
+  border-radius: 0;
+  height: 24px;
+  line-height: 24px;
+  padding-inline: 12px;
+}
+.cp-rule input:not(:focus) { text-overflow: ellipsis; }
+.cp-rule-effects {
+  grid-column: 1/-1;
+  display: grid;
+  align-items: center;
+  gap: var(--space);
+  padding-left: var(--indent);
+  grid-template-columns: 208px minmax(0,1fr);
+}
+.cp-pipeline .cp-rule-effects input { width: 72px; border-color: var(--cp-subtle); background: var(--cp-inset); }
+.cp-rule-time, .cp-remap, .cp-remap label { color: var(--cp-muted); gap: 4px; white-space: nowrap; }
+/* 冷却方式、秒数和单位共用一条外轮廓。 */
+.cp-rule-action[data-action=cd] {
+  gap: 0;
+  width: fit-content;
+  max-width: 100%;
+  background: var(--cp-inset);
+  border-radius: var(--ctrl-r);
+  box-shadow: inset 0 0 0 1px var(--cp-subtle);
+}
+.cp-rule-action[data-action=cd] .ps-trigger { width: calc(var(--kind) - 12px); }
+.cp-rule-action[data-action=cd] .ps-trigger:where([aria-expanded=false]) { background: transparent; border-color: transparent; }
+.cp-rule-time { align-self: stretch; padding-right: 8px; gap: 0; }
+.cp-rule-time::before { content: ''; height: 20px; border-left: 1px solid var(--cp-line); }
+.cp-pipeline .cp-rule .cp-rule-time input { align-self: stretch; height: auto; background: transparent; border: 0; }
+.cp-rule-action:has(input:focus) { box-shadow: inset 0 0 0 1px var(--cp-accent); }
+.cp-rule-action:has(input[aria-invalid=true]) { box-shadow: inset 0 0 0 1px var(--cp-bad); }
+.cp-add-map, .cp-remap { flex: none; }
+.cp-add-map { height: 32px; padding-inline: 8px; color: var(--cp-muted); }
+.cp-pipeline .cp-rule .cp-condition input:is(:hover,:focus) { border-radius: var(--sub-r); height: 32px; }
+.cp-pipeline .cp-rule input:hover { border-color: var(--cp-line); }
+.cp-pipeline .cp-rule input:focus { background: var(--cp-paper); border-color: var(--cp-accent); outline: none; }
+.cp-pipeline .cp-rule input[aria-invalid=true] { border-color: var(--cp-bad); }
+.cp-rule-error { grid-column: 1/-1; margin-left: var(--indent); color: var(--cp-bad); }
+.cp-rule-end { flex-wrap: wrap; margin-top: 4px; }
+.cp-rule-end [role=alert] { color: var(--cp-bad); }
+
+@container pipeline (max-width: 540px) {
+  .cp-stages button { width: 60px; height: 56px; }
+  .cp-stages button svg { width: 16px; height: 16px; }
+  .cp-pipe-plane > .channel-plane-body, .cp-plugin-open > .channel-plane-body { padding: 8px; }
+  .cp-plugin-row { gap: 0; font-size: 12px; }
+  .cp-plugin-row .cp-order button { width: 24px; }
+}
+@container key-rules (max-width: 580px) {
+  .cp-rule { --grip: 20px; --kind: 84px; --space: 4px; padding-inline: 8px; }
+  .cp-rule-grip svg { display: none; }
+  .cp-rule .cp-order button, .cp-rule .cp-remap button { width: 28px; }
+  .cp-rule-effects { grid-template-columns: 172px minmax(0,1fr); }
+  .cp-rule .cp-segment button { padding-inline: 6px; }
+  .cp-pipeline .cp-rule :is(.ps-trigger,input) { font-size: 12px; padding-inline: 4px; }
+  .cp-pipeline .cp-rule .cp-condition input, .cp-pipeline .cp-rule-rest { padding-inline: 8px; }
+  .cp-pipeline .cp-rule-effects input { width: 60px; }
+}
+@container key-rules (max-width: 488px) {
+  .cp-condition, .cp-rule-options { grid-column: 1/-1; }
+  .cp-rule-effects { display: contents; }
+  .cp-rule .cp-order { grid-area: 2/2; }
+  .cp-rule-action[data-action=cd] { max-width: calc(100% - var(--indent)); }
+  .cp-rule-action { grid-area: 2/1; }
+  .cp-rule-action, .cp-rule-options { margin-left: var(--indent); }
+  .cp-rule-options { flex-wrap: wrap; margin-top: 4px; }
+  .cp-pipeline .cp-rule-time input { width: 80px; }
+  .cp-pipeline .cp-rule .cp-condition .ps-trigger { padding-inline: 2px; width: 72px; }
+  .cp-rule .cp-segment button { height: 28px; }
+}
+@container key-rules (max-width: 332px) {
+  .cp-rule { --grip: 16px; padding-inline: 4px; }
+  .cp-rule .cp-segment button { padding-inline: 4px; }
+  .cp-rule .cp-order button, .cp-rule .cp-remap button { width: 24px; }
+  .cp-pipeline .cp-rule .cp-condition input, .cp-pipeline .cp-rule-rest { padding-inline: 4px; }
+  .cp-pipeline .cp-rule .cp-condition .ps-trigger { width: 64px; padding: 0; }
+  .cp-pipeline .cp-rule-time input { width: 60px; }
+  .cp-remap, .cp-remap label { gap: 2px; }
+  .cp-pipeline .cp-remap input { width: 56px; }
+}
+@container key-rules (max-width: 272px) {
+  .cp-pipe-heading .cp-presets button { padding-inline: 4px; }
+  .cp-rule { --grip: 12px; }
+  .cp-pipeline .cp-rule-time input { width: 48px; }
+}

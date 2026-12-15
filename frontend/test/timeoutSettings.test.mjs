@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { readFileSync } from 'node:fs';
+import { Buffer } from 'node:buffer';
+import { execPath } from 'node:process';
 import ts from 'typescript';
 import { build } from 'esbuild';
 import { execFileSync } from 'node:child_process';
@@ -88,20 +90,44 @@ test('subchannel honors shallow parent merge, canonical alias priority, then glo
   assert.deepEqual(resolveTimeoutPreview('stream_header_timeout',{stream_header_timeout:0},globals,CODE_TIMEOUT_DEFAULTS,'channel','carbon','carbon',parent),{value:0,rule:'default',source:'channel'});
 });
 
-test('initial render is read-only, has three controls and omits verbose prose', async () => {
+test('timeout mode controls render the active field, inherited defaults and model overrides without writes', async () => {
   const bundle = await build({stdin:{resolveDir:root,loader:'tsx',contents:`
     import React from 'react';
     import {renderToStaticMarkup} from 'react-dom/server';
     import {TimeoutSettings} from './src/components/TimeoutSettings';
-    const original={header_timeout:300,model_timeout:{default:900},keepalive_interval:20};
-    const html=renderToStaticMarkup(<TimeoutSettings preferences={original} scope="channel" onChange={()=>{throw new Error('render wrote preferences')}} />);
-    console.log(html);
-  `},bundle:true,write:false,platform:'node',format:'cjs',logLevel:'silent'});
-  const html=execFileSync(process.execPath,['-'],{input:bundle.outputFiles[0].text,cwd:root,maxBuffer:2*1024*1024}).toString();
+    const render = (preferences, extra = {}) => renderToStaticMarkup(<TimeoutSettings preferences={preferences}
+      scope="channel" {...extra} onChange={()=>{throw new Error('render wrote preferences')}} />);
+    console.log(JSON.stringify([
+      render({header_timeout:300,model_timeout:{default:900},keepalive_interval:20}),
+      render({}, {scope:'global',defaults:{stream_header_timeout:44,model_timeout:210,keepalive_interval:8}}),
+      render({stream_header_timeout:{default:0,foo:30},model_timeout:{bar:21},keepalive_interval:{foo:0}},
+        {modelSuggestions:['foo','bar'],globalPreferences:{model_timeout:90,keepalive_interval:12}}),
+    ]));
+  `},bundle:true,write:false,platform:'node',format:'cjs',logLevel:'silent',
+    loader:{'.css':'empty'},define:{'process.env.NODE_ENV':'"production"'}});
+  const [html, defaults, overrides] = JSON.parse(execFileSync(execPath,['-'],{
+    input:bundle.outputFiles[0].text,cwd:root,maxBuffer:2*1024*1024,
+  }).toString());
   assert.match(html,/首包等待上限/);assert.match(html,/网络读取超时/);assert.match(html,/SSE 心跳间隔/);
   assert.doesNotMatch(html,/慢首包模型|服务未提供运行时默认值|三项设置相互独立/);
-  assert.equal((html.match(/<select/g)||[]).length,3);
-  assert.doesNotMatch(html,/role="dialog"/);
+  assert.doesNotMatch(html,/<select|role="dialog"/);
+  assert.equal((html.match(/role="radiogroup"/g)||[]).length,3);
+  assert.equal((html.match(/data-mode="value"[^>]*aria-checked="true"/g)||[]).length,3);
+  for (const [label, seconds] of [['首包等待上限',300],['网络读取超时',900],['SSE 心跳间隔',20]]) {
+    assert.match(html, new RegExp(`aria-label="${label}默认秒数"[^>]*type="number"[^>]*value="${seconds}"`));
+  }
+  const network = html.split('网络读取超时默认设置')[1].split('</section>')[0];
+  assert.doesNotMatch(network,/data-mode="off"/);
+  assert.equal((defaults.match(/data-mode="inherit"[^>]*aria-checked="true"/g)||[]).length,3);
+  assert.doesNotMatch(defaults,/type="number"/);
+  for (const value of [44,210,8]) assert.ok(defaults.includes(`>${value} 秒<`));
+  assert.equal((overrides.match(/data-mode="off"[^>]*aria-checked="true"/g)||[]).length,2);
+  assert.doesNotMatch(overrides,/aria-label="首包等待上限默认秒数"|aria-label="SSE 心跳间隔模型规则 1秒数"/);
+  assert.match(overrides,/aria-label="首包等待上限模型规则 1秒数"[^>]*value="30"/);
+  assert.match(overrides,/aria-label="网络读取超时模型规则 1秒数"[^>]*value="21"/);
+  assert.match(overrides,/aria-label="网络读取超时模型规则 1"[^>]*list="[^"]+"/);
+  assert.match(overrides,/>90 秒</);
+  assert.match(overrides,/>12 秒</);
 
   const editorSource = readFileSync(new URL('../src/pages/channels/components/ChannelEditor.tsx', import.meta.url), 'utf8');
   const advancedIdx = editorSource.indexOf('高级设置');

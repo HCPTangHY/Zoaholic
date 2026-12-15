@@ -1,20 +1,11 @@
-import { Fragment, useCallback, useEffect, useMemo, useState } from 'react';
-import {
-  X, RefreshCw, Activity, BarChart3, AlertCircle,
-  ChevronDown, ChevronUp, Globe, Box
-} from 'lucide-react';
-import * as Dialog from '@radix-ui/react-dialog';
-import {
-  LineChart, Line, XAxis, YAxis, Tooltip, ResponsiveContainer,
-  CartesianGrid, Legend
-} from 'recharts';
+import { useEffect, useState } from 'react';
+import { ChevronRight } from 'lucide-react';
 import { apiFetch } from '../lib/api';
-
-// 修改原因：Key Analytics 不再作为独立页面，而是从 Admin 页 Key 列表呼出侧滑面板。
-// 修改方式：沿用 ChannelAnalyticsSheet 的 Dialog 结构、视觉样式、卡片、折线图和表格布局，只替换为 Key 维度的数据源。
-// 目的：让 Key Analytics 与 Channel Analytics 保持一致的交互模式，并避免维护额外页面入口。
-
-// ========== Types ==========
+import { formatDateTime, formatTokens } from '../lib/analytics';
+import { maskKey } from '../pages/admin/keyRows';
+import { formatCost } from '../pages/dashboard/model';
+import { AnalyticsDetails, AnalyticsErrors, AnalyticsMetrics, AnalyticsSheet, AnalyticsTrend, type ErrorEntry } from './AnalyticsSheet';
+import './KeyAnalyticsSheet.css';
 
 interface KeyAnalyticsSheetProps {
   open: boolean;
@@ -142,32 +133,12 @@ interface TrendPoint {
   tokens: number;
 }
 
-interface ErrorEntry {
-  timestamp?: string | null;
-  model?: string | null;
-  status_code?: number | null;
-  provider?: string | null;
-}
-
 interface DetailResponse {
   ip_distribution?: IpEntry[];
   model_distribution?: ModelEntry[];
   model_trend?: TrendEntry[];
   recent_errors?: ErrorEntry[];
 }
-
-// ========== Constants ==========
-
-const TIME_RANGES = [
-  { label: '24h', value: 24 },
-  { label: '7d', value: 168 },
-  { label: '30d', value: 720 },
-];
-
-const LINE_COLORS = ['#3b82f6', '#22c55e'];
-const AXIS_COLOR = 'hsl(var(--muted-foreground))';
-
-// ========== Helpers ==========
 
 const toNumber = (value: unknown) => {
   if (typeof value === 'number' && Number.isFinite(value)) return value;
@@ -176,53 +147,6 @@ const toNumber = (value: unknown) => {
     return Number.isFinite(parsed) ? parsed : 0;
   }
   return 0;
-};
-
-const formatTokens = (n: number) => {
-  if (n >= 1_000_000_000) return `${(n / 1_000_000_000).toFixed(1)}B`;
-  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
-  if (n >= 1_000) return `${(n / 1_000).toFixed(1)}K`;
-  return n.toString();
-};
-
-const formatCost = (n: number) => {
-  if (n === 0) return '$0.00';
-  if (n >= 1) return `$${n.toFixed(2)}`;
-  if (n >= 0.01) return `$${n.toFixed(4)}`;
-  return `$${n.toFixed(6)}`;
-};
-
-const parseDate = (value: string) => {
-  const normalized = value.includes('T') ? value : value.replace(' ', 'T');
-  const hasZone = /([zZ]|[+-]\d{2}:?\d{2})$/.test(normalized);
-  return new Date(hasZone ? normalized : `${normalized}Z`);
-};
-
-const formatDateTime = (value?: string | null) => {
-  if (!value) return '—';
-  const parsed = parseDate(String(value));
-  return Number.isNaN(parsed.getTime()) ? String(value) : parsed.toLocaleString();
-};
-
-const formatTrendTick = (value: string, timeRange: number) => {
-  const parsed = parseDate(String(value));
-  if (Number.isNaN(parsed.getTime())) return String(value);
-  if (timeRange > 48) return `${parsed.getMonth() + 1}/${parsed.getDate()}`;
-  return `${String(parsed.getHours()).padStart(2, '0')}:${String(parsed.getMinutes()).padStart(2, '0')}`;
-};
-
-const formatSuccessRate = (value: number | null) => {
-  if (value === null) return '—';
-  const normalized = value <= 1 ? value * 100 : value;
-  return `${normalized.toFixed(1)}%`;
-};
-
-const getSuccessRateColor = (value: number | null) => {
-  if (value === null) return 'text-muted-foreground';
-  const normalized = value <= 1 ? value * 100 : value;
-  if (normalized >= 95) return 'text-emerald-600 dark:text-emerald-500';
-  if (normalized >= 80) return 'text-amber-600 dark:text-amber-500';
-  return 'text-red-600 dark:text-red-500';
 };
 
 const QUOTA_MEASURE_LABELS: Record<string, string> = {
@@ -241,7 +165,7 @@ const formatQuotaValue = (measure: string, value: number) => (
 const formatQuotaReset = (timestamp?: number) => {
   if (!timestamp) return '';
   const date = new Date(timestamp * 1000);
-  return Number.isNaN(date.getTime()) ? '' : date.toLocaleString();
+  return Number.isNaN(date.getTime()) ? '' : formatDateTime(date.toISOString());
 };
 
 const getModelTokens = (entry: ModelEntry) => {
@@ -286,569 +210,176 @@ async function keyHash(apiKey: string): Promise<string> {
   return Array.from(new Uint8Array(buf)).map(b => b.toString(16).padStart(2, '0')).join('').slice(0, 16);
 }
 
-// ========== Component ==========
+function ModelTable({ models }: { models: ModelEntry[] }) {
+  if (!models.length) return null;
+  return <table className="ka-models">
+    <thead><tr><th>模型</th><th>请求量</th><th>Token</th><th>费用</th></tr></thead>
+    <tbody>{models.map((model, i) => <tr key={i}>
+      <th scope="row">{model.model || '—'}</th>
+      <td>{toNumber(model.request_count).toLocaleString()}</td>
+      <td title={`输入 ${toNumber(model.prompt_tokens).toLocaleString()} · 输出 ${toNumber(model.completion_tokens).toLocaleString()}`}>{formatTokens(getModelTokens(model))}</td>
+      <td>{formatCost(toNumber(model.cost))}</td>
+    </tr>)}</tbody>
+  </table>;
+}
+
+function Remaining({ ratio, exhausted }: { ratio: number; exhausted?: boolean }) {
+  const left = exhausted ? 0 : Math.max(0, Math.min(1, toNumber(ratio)));
+  return <span className="ka-left" data-low={left < .3 || undefined}>
+    <span className="ka-track"><span style={{ width: `${left * 100}%` }} /></span>
+    {left > 0 && left < .01 ? '<1' : Math.round(left * 100)}%
+  </span>;
+}
+
+function QuotaBuckets({ rules }: { rules: QuotaRuleStatus[] }) {
+  if (!rules.length) return null;
+  return <section className="ka-limits">
+    <div className="ka-line"><strong>当前窗口配额</strong><span>不随统计时段变化</span></div>
+    {rules.map(rule => <div key={rule.id}>
+      <div className="ka-line"><span>{rule.label || QUOTA_MEASURE_LABELS[rule.measure] || rule.measure}</span>
+        <span>{rule.aggregate === 'count_distinct' ? '去重计数' : rule.aggregate === 'count' ? '计数' : rule.aggregate === 'sum' ? '累计' : rule.aggregate}</span>
+      </div>
+      {!rule.buckets?.length && <p>当前窗口尚无分桶记录</p>}
+      {rule.buckets?.map((bucket, i) => <div key={i}>
+        <code>{Object.entries(bucket.dimensions || {}).map(([key, value]) => `${key === 'model' ? '模型' : key === 'ip' ? 'IP' : key} ${value}`).join(' · ')}</code>
+        {bucket.limits?.map((limit, j) => <div className="ka-limit" key={j}>
+          <div>{limit.label} · {limit.window === 'fixed' ? '固定窗口' : '滑动窗口'}{limit.reset_at ? ` · ${formatQuotaReset(limit.reset_at)} 刷新` : ''}</div>
+          <div className="ka-line">
+            <b>已用 {formatQuotaValue(rule.measure, toNumber(limit.current))} / {formatQuotaValue(rule.measure, toNumber(limit.limit))}</b>
+            <span>剩余 <Remaining ratio={limit.remaining_ratio} /></span>
+          </div>
+        </div>)}
+      </div>)}
+    </div>)}
+  </section>;
+}
+
+async function fetchStats<T>(path: string, signal: AbortSignal, noRecords?: T): Promise<T> {
+  const response = await apiFetch(`/v1/stats/key_analytics/${path}`, { signal });
+  // 后端只在所选时段内查找 Key。仅将明确的无记录响应视为空明细。
+  if (response.status === 404 && noRecords !== undefined) {
+    const problem = await response.json();
+    if (problem.detail === 'API key analytics target not found in the selected time range.') return noRecords;
+  }
+  if (!response.ok) throw new Error(`统计请求失败（HTTP ${response.status}）`);
+  return response.json();
+}
+
+function IpRow({ entry, hash, hours, expanded, toggleIpDetail }: {
+  entry: IpEntry; hash: string; hours: number; expanded: boolean; toggleIpDetail: () => void;
+}) {
+  const ip = entry.ip || '';
+  const quota = entry.quota_summary;
+  const [detail, setDetail] = useState<IpDetail>();
+  const [error, setError] = useState(false);
+  useEffect(() => {
+    if (!expanded || !ip || detail || error) return;
+    const controller = new AbortController();
+    const params = new URLSearchParams({ ip, hours: String(hours), granularity: hours > 48 ? 'day' : 'hour' });
+    fetchStats<IpDetail>(`${hash}/ip?${params.toString()}`, controller.signal)
+      .then(data => { if (!controller.signal.aborted) setDetail(data); })
+      .catch(() => { if (!controller.signal.aborted) setError(true); });
+    return () => controller.abort();
+  }, [expanded, ip, detail, error, hash, hours]);
+
+  return <div className="ka-ip" data-expanded={expanded || undefined}>
+    <button type="button" className="ka-ip-row" disabled={!ip} aria-expanded={expanded} onClick={toggleIpDetail}>
+      <span className="ka-address"><ChevronRight /><code>{ip || '—'}</code>{entry.blocked && <b>已拦截</b>}</span>
+      <span className="ka-count">{toNumber(entry.request_count).toLocaleString()}</span>
+      <span className="ka-quota" title={quota ? `已用 ${quota.current} / ${quota.limit} · ${quota.rule_count} 条规则` : undefined}>
+        {quota ? <Remaining ratio={quota.remaining_ratio} exhausted={quota.exhausted} /> : '未配置'}
+      </span>
+      <time>{formatDateTime(entry.last_used)}</time>
+    </button>
+    {expanded && <div className="ka-ip-detail">
+      {error ? <p role="alert">无法读取 IP 明细 <button onClick={() => setError(false)}>重试</button></p>
+        : !detail ? <p role="status">正在加载 IP 明细…</p> : <>
+          <dl className="ka-metrics">
+            <div><dt>请求量</dt><dd>{toNumber(detail.request_count).toLocaleString()}</dd></div>
+            <div><dt>Token 总量</dt><dd>{formatTokens(toNumber(detail.prompt_tokens) + toNumber(detail.completion_tokens))}</dd></div>
+            <div><dt>费用</dt><dd>{formatCost(toNumber(detail.cost))}</dd></div>
+          </dl>
+          <QuotaBuckets rules={detail.quota_rules || []} />
+          {!!detail.trend?.length && <AnalyticsTrend rows={normalizeIpTrendData(detail.trend)} hours={hours} />}
+          <ModelTable models={detail.model_distribution || []} />
+        </>}
+    </div>}
+  </div>;
+}
+
+interface Report {
+  hash: string;
+  summary?: SummaryData;
+  detail?: DetailResponse;
+  summaryFailed: boolean;
+}
+
+function Breakdown({ report, hours }: { report: Report; hours: number }) {
+  const { summary, detail, hash } = report;
+  const [expandedIp, setExpandedIp] = useState('');
+  const ips = [...(detail?.ip_distribution || [])].sort((a, b) => b.request_count - a.request_count);
+  const models = [...(detail?.model_distribution || [])].sort((a, b) => b.request_count - a.request_count);
+  const trend = normalizeTrendData(detail?.model_trend || []);
+  const errors = detail?.recent_errors || [];
+  const requests = summary?.total_requests ?? models.reduce((n, m) => n + toNumber(m.request_count), 0);
+  const tokens = summary ? toNumber(summary.total_prompt_tokens) + toNumber(summary.total_completion_tokens)
+    : models.reduce((n, m) => n + getModelTokens(m), 0);
+  const cost = summary?.total_cost ?? models.reduce((n, m) => n + toNumber(m.cost), 0);
+  const rate = summary?.success_rate;
+  if (!requests && !ips.length && !models.length && !trend.length && !errors.length && detail && !report.summaryFailed) {
+    return <p className="ka-empty">所选时段内没有调用记录</p>;
+  }
+  return <>
+    {!summary && <p className="ka-notice">{report.summaryFailed ? '汇总读取失败。' : '汇总中未找到此密钥。'}以下总量仅统计已返回的模型。</p>}
+    <AnalyticsMetrics requests={requests} rate={rate} tokens={tokens} cost={cost} />
+    {!detail ? <p role="alert">明细读取失败，请刷新重试。</p> : <>
+      <section>
+        <div className="ka-trend-head"><h3>时间趋势</h3></div>
+        <AnalyticsTrend rows={trend} hours={hours} />
+      </section>
+      <AnalyticsDetails tabs={[
+        { label: 'IP 分布', count: ips.length, content: <>
+          <div className="ka-ip-head ka-ip-row"><span>来源 IP</span><span>请求量</span><span>实时剩余配额</span><span>最近使用</span></div>
+          {ips.map((entry, i) => <IpRow key={entry.ip || i} entry={entry} hours={hours} hash={hash} expanded={expandedIp === entry.ip && !!entry.ip}
+            toggleIpDetail={() => setExpandedIp(expandedIp === entry.ip ? '' : entry.ip || '')} />)}
+        </> },
+        { label: '模型分布', count: models.length, content: <ModelTable models={models} /> },
+        { label: '最近错误', count: errors.length, content: <AnalyticsErrors errors={errors} /> },
+      ]} />
+    </>}
+  </>;
+}
+
+// 时段和刷新次数变化时重新挂载，旧请求和已展开的 IP 数据只属于原来那次查询。
+function AnalyticsReport({ apiKey, hours }: { apiKey: string; hours: number }) {
+  const [report, setReport] = useState<Report>();
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    const controller = new AbortController();
+    const { signal } = controller;
+    async function load() {
+      const hash = await keyHash(apiKey);
+      if (signal.aborted) return;
+      const [overview, detail] = await Promise.allSettled([
+        fetchStats<SummaryResponse>(`summary?hours=${hours}&limit=500`, signal),
+        fetchStats<DetailResponse>(`${hash}?hours=${hours}&granularity=${hours > 48 ? 'day' : 'hour'}`, signal, {}),
+      ]);
+      if (signal.aborted) return;
+      const summary = overview.status === 'fulfilled' ? overview.value.data?.find(item => item.key_hash === hash) : undefined;
+      if (!summary && detail.status === 'rejected') setFailed(true);
+      else setReport({ hash, summary, detail: detail.status === 'fulfilled' ? detail.value : undefined, summaryFailed: overview.status === 'rejected' });
+    }
+    load().catch(() => { if (!signal.aborted) setFailed(true); });
+    return () => controller.abort();
+  }, [apiKey, hours]);
+  if (failed) return <p className="ka-empty" role="alert">分析数据加载失败，请刷新重试。</p>;
+  if (!report) return <p className="ka-empty" role="status">正在读取用量…</p>;
+  return <Breakdown report={report} hours={hours} />;
+}
 
 export function KeyAnalyticsSheet({ open, onOpenChange, apiKeyValue, apiKeyName }: KeyAnalyticsSheetProps) {
-  const [timeRange, setTimeRange] = useState(24);
-  const [loading, setLoading] = useState(false);
-
-  // Data
-  const [summary, setSummary] = useState<SummaryData | null>(null);
-  const [ipData, setIpData] = useState<IpEntry[]>([]);
-  const [modelData, setModelData] = useState<ModelEntry[]>([]);
-  const [trendData, setTrendData] = useState<TrendPoint[]>([]);
-  const [errorData, setErrorData] = useState<ErrorEntry[]>([]);
-  const [errorsExpanded, setErrorsExpanded] = useState(false);
-  const [expandedIp, setExpandedIp] = useState<string | null>(null);
-  const [ipDetails, setIpDetails] = useState<Record<string, IpDetail>>({});
-  const [ipDetailLoading, setIpDetailLoading] = useState<string | null>(null);
-  const [ipDetailErrors, setIpDetailErrors] = useState<Record<string, string>>({});
-
-  const displayName = apiKeyName || (apiKeyValue ? `${apiKeyValue.slice(0, 8)}...${apiKeyValue.slice(-4)}` : '—');
-
-  const fetchAll = useCallback(async () => {
-    if (!apiKeyValue) return;
-
-    // 修改原因：切换 Key 或时间范围时，旧数据会短暂残留在侧滑面板中。
-    // 修改方式：每次请求前先清空组件状态，再并发拉取 summary 和 detail 两个接口。
-    // 目的：避免用户看到上一个 Key 的分析结果，同时保留 ChannelAnalyticsSheet 的刷新体验。
-    setLoading(true);
-    setSummary(null);
-    setIpData([]);
-    setModelData([]);
-    setTrendData([]);
-    setErrorData([]);
-    setErrorsExpanded(false);
-    setExpandedIp(null);
-    setIpDetails({});
-    setIpDetailLoading(null);
-    setIpDetailErrors({});
-
-    try {
-      const hash = await keyHash(apiKeyValue);
-      const granularity = timeRange > 48 ? 'day' : 'hour';
-
-      const [summaryRes, detailRes] = await Promise.all([
-        apiFetch(`/v1/stats/key_analytics/summary?hours=${timeRange}&limit=500`),
-        apiFetch(`/v1/stats/key_analytics/${hash}?hours=${timeRange}&granularity=${granularity}`),
-      ]);
-
-      if (summaryRes.ok) {
-        const result = await summaryRes.json() as SummaryResponse;
-        const matched = (result.data || []).find(item => item.key_hash === hash) || null;
-        setSummary(matched);
-      }
-
-      if (detailRes.ok) {
-        const detail = await detailRes.json() as DetailResponse;
-        const ips = [...(detail.ip_distribution || [])].sort((a, b) => toNumber(b.request_count) - toNumber(a.request_count));
-        const models = [...(detail.model_distribution || [])].sort((a, b) => toNumber(b.request_count) - toNumber(a.request_count));
-
-        setIpData(ips);
-        setModelData(models);
-        setTrendData(normalizeTrendData(detail.model_trend || []));
-        setErrorData(detail.recent_errors || []);
-      }
-    } catch (err) {
-      console.error('Failed to fetch key analytics:', err);
-    } finally {
-      setLoading(false);
-    }
-  }, [apiKeyValue, timeRange]);
-
-  const toggleIpDetail = useCallback(async (ip?: string | null) => {
-    if (!ip) return;
-    if (expandedIp === ip) {
-      setExpandedIp(null);
-      return;
-    }
-
-    setExpandedIp(ip);
-    if (ipDetails[ip] || ipDetailLoading === ip) return;
-
-    setIpDetailLoading(ip);
-    setIpDetailErrors(prev => {
-      const next = { ...prev };
-      delete next[ip];
-      return next;
-    });
-    try {
-      const hash = await keyHash(apiKeyValue);
-      const granularity = timeRange > 48 ? 'day' : 'hour';
-      const params = new URLSearchParams({
-        ip,
-        hours: String(timeRange),
-        granularity,
-      });
-      const response = await apiFetch(`/v1/stats/key_analytics/${hash}/ip?${params.toString()}`);
-      if (!response.ok) {
-        const body = await response.json().catch(() => null);
-        throw new Error(body?.detail || `HTTP ${response.status}`);
-      }
-      const detail = await response.json() as IpDetail;
-      setIpDetails(prev => ({ ...prev, [ip]: detail }));
-    } catch (error) {
-      setIpDetailErrors(prev => ({
-        ...prev,
-        [ip]: error instanceof Error ? error.message : '加载失败',
-      }));
-    } finally {
-      setIpDetailLoading(current => current === ip ? null : current);
-    }
-  }, [apiKeyValue, expandedIp, ipDetailLoading, ipDetails, timeRange]);
-
-  useEffect(() => {
-    if (open && apiKeyValue) {
-      fetchAll();
-    }
-  }, [open, apiKeyValue, timeRange, fetchAll]);
-
-  const totalRequestsFromDetail = useMemo(
-    () => modelData.reduce((sum, entry) => sum + toNumber(entry.request_count), 0),
-    [modelData],
-  );
-  const totalTokensFromDetail = useMemo(
-    () => modelData.reduce((sum, entry) => sum + getModelTokens(entry), 0),
-    [modelData],
-  );
-  const totalCostFromDetail = useMemo(
-    () => modelData.reduce((sum, entry) => sum + toNumber(entry.cost), 0),
-    [modelData],
-  );
-
-  const totalRequests = summary?.total_requests ?? totalRequestsFromDetail;
-  const successRate = summary?.success_rate ?? null;
-  const totalTokens = summary
-    ? toNumber(summary.total_prompt_tokens) + toNumber(summary.total_completion_tokens)
-    : totalTokensFromDetail;
-  const totalCost = summary?.total_cost ?? totalCostFromDetail;
-
-  const tooltipStyle = {
-    backgroundColor: 'hsl(var(--popover))',
-    borderColor: 'hsl(var(--border))',
-    color: 'hsl(var(--popover-foreground))',
-    borderRadius: '8px',
-  };
-
-  const hasAnyData = totalRequests > 0 || ipData.length > 0 || modelData.length > 0 || trendData.length > 0 || errorData.length > 0;
-
-  return (
-    <Dialog.Root open={open} onOpenChange={onOpenChange}>
-      <Dialog.Portal>
-        <Dialog.Overlay className="fixed inset-0 bg-black/60 z-40 animate-in fade-in duration-200" />
-        <Dialog.Content className="fixed right-0 top-0 h-full w-full md:w-[720px] max-w-full bg-background border-l border-border shadow-2xl z-50 flex flex-col animate-in slide-in-from-right duration-300">
-          {/* Header */}
-          <div className="p-4 sm:p-5 border-b border-border flex justify-between items-center bg-muted/30 flex-shrink-0">
-            <Dialog.Title className="text-lg sm:text-xl font-bold text-foreground flex items-center gap-2">
-              <BarChart3 className="w-5 h-5 text-primary" />
-              Key 分析: {displayName}
-            </Dialog.Title>
-            <Dialog.Close className="text-muted-foreground hover:text-foreground">
-              <X className="w-5 h-5" />
-            </Dialog.Close>
-          </div>
-
-          {/* Content */}
-          <div className="flex-1 overflow-y-auto p-4 sm:p-5 space-y-5">
-            {/* Time Range */}
-            <div className="flex items-center gap-2">
-              <div className="flex items-center bg-card border border-border rounded-lg p-1 flex-1">
-                {TIME_RANGES.map(r => (
-                  <button
-                    key={r.value}
-                    onClick={() => setTimeRange(r.value)}
-                    className={`px-3 py-1.5 text-xs font-medium rounded-md transition-all flex-1 ${
-                      timeRange === r.value
-                        ? 'bg-primary text-primary-foreground shadow-sm'
-                        : 'text-muted-foreground hover:text-foreground hover:bg-muted/50'
-                    }`}
-                  >
-                    {r.label}
-                  </button>
-                ))}
-              </div>
-              <button
-                onClick={fetchAll}
-                className="p-2 text-muted-foreground hover:text-foreground bg-card border border-border rounded-lg transition-colors"
-              >
-                <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
-              </button>
-            </div>
-
-            {/* Overview Cards */}
-            <div className="grid grid-cols-2 gap-3">
-              <div className="bg-card border border-border rounded-xl p-4">
-                <p className="text-xs text-muted-foreground">请求总量</p>
-                <p className="text-xl font-bold text-foreground mt-1">{totalRequests.toLocaleString()}</p>
-              </div>
-              <div className="bg-card border border-border rounded-xl p-4">
-                <p className="text-xs text-muted-foreground">成功率</p>
-                <p className={`text-xl font-bold mt-1 ${getSuccessRateColor(successRate)}`}>
-                  {formatSuccessRate(successRate)}
-                </p>
-              </div>
-              <div className="bg-card border border-border rounded-xl p-4">
-                <p className="text-xs text-muted-foreground">Token 总量</p>
-                <p className="text-xl font-bold text-foreground mt-1">{formatTokens(totalTokens)}</p>
-              </div>
-              <div className="bg-card border border-border rounded-xl p-4 border-amber-500/20">
-                <p className="text-xs text-amber-600 dark:text-amber-400">总费用</p>
-                <p className="text-xl font-bold text-amber-600 dark:text-amber-400 mt-1">{formatCost(totalCost)}</p>
-              </div>
-            </div>
-
-            {/* Trend Chart */}
-            <div className="bg-card border border-border rounded-xl p-4">
-              <div className="flex items-center justify-between mb-4">
-                <h4 className="text-sm font-semibold text-foreground flex items-center gap-2">
-                  <Activity className="w-4 h-4 text-primary" />
-                  时间趋势
-                </h4>
-              </div>
-              {loading ? (
-                <div className="h-56 flex items-center justify-center text-sm text-muted-foreground">
-                  <RefreshCw className="w-4 h-4 animate-spin mr-2" /> 加载中
-                </div>
-              ) : trendData.length > 0 ? (
-                <div className="h-56">
-                  <ResponsiveContainer width="100%" height="100%">
-                    <LineChart data={trendData}>
-                      <CartesianGrid strokeDasharray="3 3" stroke="hsl(var(--muted))" vertical={false} />
-                      <XAxis
-                        dataKey="timestamp"
-                        stroke={AXIS_COLOR}
-                        fontSize={10}
-                        tickFormatter={(value) => formatTrendTick(String(value), timeRange)}
-                      />
-                      <YAxis yAxisId="requests" stroke={AXIS_COLOR} fontSize={10} />
-                      <YAxis yAxisId="tokens" orientation="right" stroke={AXIS_COLOR} fontSize={10} tickFormatter={formatTokens} />
-                      <Tooltip
-                        contentStyle={tooltipStyle}
-                        itemStyle={{ fontSize: '12px' }}
-                        labelStyle={{ fontSize: '12px', fontWeight: 'bold', marginBottom: '4px' }}
-                        labelFormatter={(value) => formatDateTime(String(value))}
-                        formatter={(value: number | string, name: string) => {
-                          const num = toNumber(value);
-                          return [name === 'Token' ? formatTokens(num) : num.toLocaleString(), name];
-                        }}
-                      />
-                      <Legend iconType="circle" wrapperStyle={{ fontSize: '11px', paddingTop: '8px' }} />
-                      <Line
-                        yAxisId="requests"
-                        type="monotone"
-                        dataKey="requests"
-                        name="请求量"
-                        stroke={LINE_COLORS[0]}
-                        strokeWidth={2}
-                        dot={false}
-                        connectNulls
-                        activeDot={{ r: 3 }}
-                      />
-                      <Line
-                        yAxisId="tokens"
-                        type="monotone"
-                        dataKey="tokens"
-                        name="Token"
-                        stroke={LINE_COLORS[1]}
-                        strokeWidth={2}
-                        dot={false}
-                        connectNulls
-                        activeDot={{ r: 3 }}
-                      />
-                    </LineChart>
-                  </ResponsiveContainer>
-                </div>
-              ) : (
-                <div className="h-56 flex items-center justify-center text-sm text-muted-foreground">
-                  暂无趋势数据
-                </div>
-              )}
-            </div>
-
-            {/* IP Distribution Table */}
-            {ipData.length > 0 && (
-              <div className="bg-card border border-border rounded-xl overflow-hidden">
-                <div className="px-4 py-3 border-b border-border bg-muted/30">
-                  <h4 className="text-sm font-semibold text-foreground flex items-center gap-2">
-                    <Globe className="w-3.5 h-3.5 text-emerald-500" />
-                    IP 分布
-                  </h4>
-                </div>
-                <div className="overflow-x-auto">
-                  <table className="w-full text-left text-sm">
-                    <thead className="bg-muted text-muted-foreground text-xs">
-                      <tr>
-                        <th className="px-4 py-2.5">IP</th>
-                        <th className="px-4 py-2.5 text-right">请求量</th>
-                        <th className="px-4 py-2.5 text-right">实时配额</th>
-                        <th className="px-4 py-2.5 text-right">最近使用</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-border">
-                      {ipData.map((entry, i) => {
-                        const ip = entry.ip || '';
-                        const isExpanded = Boolean(ip) && expandedIp === ip;
-                        const detail = ip ? ipDetails[ip] : undefined;
-                        const detailTrend = detail ? normalizeIpTrendData(detail.trend || []) : [];
-                        return (
-                          <Fragment key={`${entry.ip || 'unknown'}-${i}`}>
-                            <tr className={`hover:bg-muted/50 transition-colors ${entry.blocked ? 'bg-red-500/5' : ''}`}>
-                              <td className="px-4 py-2.5">
-                                <button
-                                  type="button"
-                                  onClick={() => void toggleIpDetail(entry.ip)}
-                                  disabled={!ip}
-                                  aria-expanded={isExpanded}
-                                  className="flex items-center gap-2 font-mono text-xs text-foreground disabled:cursor-default"
-                                >
-                                  {ip && (isExpanded
-                                    ? <ChevronUp className="w-3.5 h-3.5 text-muted-foreground" />
-                                    : <ChevronDown className="w-3.5 h-3.5 text-muted-foreground" />)}
-                                  {entry.ip || '—'}
-                                </button>
-                              </td>
-                              <td className="px-4 py-2.5 text-right text-muted-foreground">{toNumber(entry.request_count).toLocaleString()}</td>
-                              <td className="px-4 py-2.5 text-right">
-                                {entry.quota_summary ? (
-                                  <div className="ml-auto w-24" title={`${entry.quota_summary.current || 0}/${entry.quota_summary.limit || 0}`}>
-                                    <div className="mb-1 flex items-center justify-end gap-1 text-[10px] text-muted-foreground">
-                                      <span className={entry.quota_summary.exhausted ? 'text-red-500' : ''}>{Math.round(toNumber(entry.quota_summary.remaining_ratio) * 100)}%</span>
-                                      <span>· {entry.quota_summary.rule_count} 规则</span>
-                                    </div>
-                                    <div className="h-1.5 overflow-hidden rounded-full bg-muted">
-                                      <div
-                                        className={`h-full rounded-full ${entry.quota_summary.exhausted ? 'bg-red-500' : entry.quota_summary.remaining_ratio < 0.3 ? 'bg-amber-500' : 'bg-emerald-500'}`}
-                                        style={{ width: `${Math.max(1, toNumber(entry.quota_summary.remaining_ratio) * 100)}%` }}
-                                      />
-                                    </div>
-                                  </div>
-                                ) : <span className="text-[10px] text-muted-foreground">未配置</span>}
-                              </td>
-                              <td className="px-4 py-2.5 text-right text-xs text-muted-foreground whitespace-nowrap">{formatDateTime(entry.last_used)}</td>
-                            </tr>
-                            {isExpanded && (
-                              <tr className={entry.blocked ? 'bg-red-500/[0.03]' : 'bg-muted/20'}>
-                                <td colSpan={4} className="p-0">
-                                  <div className="border-t border-border px-4 py-4">
-                                    {ipDetailLoading === ip ? (
-                                      <div className="h-28 flex items-center justify-center text-xs text-muted-foreground">
-                                        <RefreshCw className="w-3.5 h-3.5 animate-spin mr-2" /> 正在加载 IP 明细
-                                      </div>
-                                    ) : ipDetailErrors[ip] ? (
-                                      <div className="h-20 flex items-center justify-center text-xs text-red-600 dark:text-red-500">
-                                        {ipDetailErrors[ip]}
-                                      </div>
-                                    ) : detail ? (
-                                      <div className="space-y-4">
-                                        {(detail.quota_rules || []).length > 0 && (
-                                          <div className="rounded-lg border border-primary/20 bg-primary/[0.03] p-3">
-                                            <div className="mb-2 flex items-center justify-between gap-2">
-                                              <div className="text-xs font-semibold text-foreground">当前窗口配额</div>
-                                              <div className="text-[10px] text-muted-foreground">不随历史时间范围变化</div>
-                                            </div>
-                                            <div className="space-y-2">
-                                              {detail.quota_rules.flatMap(rule => (rule.buckets || []).length > 0
-                                                ? rule.buckets.map((bucket, bucketIndex) => (
-                                                <div key={`${rule.id}-${bucketIndex}`} className="rounded-md border border-border bg-background p-2">
-                                                  <div className="mb-1.5 flex flex-wrap items-center gap-1.5 text-[10px]">
-                                                    <span className="font-medium text-foreground">{rule.label || QUOTA_MEASURE_LABELS[rule.measure] || rule.measure}</span>
-                                                    {Object.entries(bucket.dimensions || {}).map(([dimension, value]) => (
-                                                      <span key={dimension} className="rounded bg-muted px-1.5 py-0.5 font-mono text-muted-foreground">{dimension}={value}</span>
-                                                    ))}
-                                                    <span className="ml-auto text-muted-foreground">{rule.aggregate}</span>
-                                                  </div>
-                                                  <div className="space-y-1.5">
-                                                    {(bucket.limits || []).map((limit, limitIndex) => {
-                                                      const ratio = Math.max(0, Math.min(1, toNumber(limit.remaining_ratio)));
-                                                      return (
-                                                        <div key={limitIndex}>
-                                                          <div className="mb-1 flex items-center justify-between gap-2 text-[10px] text-muted-foreground">
-                                                            <span>{limit.label} · {limit.window === 'fixed' ? '固定窗口' : '滑动窗口'}{limit.reset_at ? ` · ${formatQuotaReset(limit.reset_at)} 刷新` : ''}</span>
-                                                            <span className="whitespace-nowrap">{formatQuotaValue(rule.measure, toNumber(limit.current))} / {formatQuotaValue(rule.measure, toNumber(limit.limit))}</span>
-                                                          </div>
-                                                          <div className="h-1.5 overflow-hidden rounded-full bg-muted">
-                                                            <div className={`h-full rounded-full ${ratio <= 0 ? 'bg-red-500' : ratio < 0.3 ? 'bg-amber-500' : 'bg-emerald-500'}`} style={{ width: `${Math.max(1, ratio * 100)}%` }} />
-                                                          </div>
-                                                        </div>
-                                                      );
-                                                    })}
-                                                  </div>
-                                                </div>
-                                              ))
-                                                : [(
-                                                  <div key={`${rule.id}-empty`} className="rounded-md border border-border bg-background p-2 text-[10px] text-muted-foreground">
-                                                    <span className="font-medium text-foreground">{rule.label || QUOTA_MEASURE_LABELS[rule.measure] || rule.measure}</span>
-                                                    <span className="ml-2">当前窗口尚无分桶记录</span>
-                                                  </div>
-                                                )])}
-                                            </div>
-                                          </div>
-                                        )}
-                                        <div className="grid grid-cols-3 gap-2">
-                                          <div className="rounded-lg border border-border bg-background px-3 py-2">
-                                            <div className="text-[10px] text-muted-foreground">请求</div>
-                                            <div className="mt-0.5 text-sm font-semibold text-foreground">{toNumber(detail.request_count).toLocaleString()}</div>
-                                          </div>
-                                          <div className="rounded-lg border border-border bg-background px-3 py-2">
-                                            <div className="text-[10px] text-muted-foreground">Token</div>
-                                            <div className="mt-0.5 text-sm font-semibold text-foreground">{formatTokens(toNumber(detail.prompt_tokens) + toNumber(detail.completion_tokens))}</div>
-                                          </div>
-                                          <div className="rounded-lg border border-amber-500/20 bg-background px-3 py-2">
-                                            <div className="text-[10px] text-amber-600 dark:text-amber-400">费用</div>
-                                            <div className="mt-0.5 text-sm font-semibold text-amber-600 dark:text-amber-400">{formatCost(toNumber(detail.cost))}</div>
-                                          </div>
-                                        </div>
-
-                                        {detailTrend.length > 0 && (
-                                          <div className="h-36 rounded-lg border border-border bg-background p-2">
-                                            <ResponsiveContainer width="100%" height="100%">
-                                              <LineChart data={detailTrend} margin={{ top: 8, right: 8, bottom: 0, left: -20 }}>
-                                                <CartesianGrid strokeDasharray="3 3" stroke="hsl(var(--muted))" vertical={false} />
-                                                <XAxis dataKey="timestamp" stroke={AXIS_COLOR} fontSize={9} tickFormatter={(value) => formatTrendTick(String(value), timeRange)} />
-                                                <YAxis yAxisId="requests" stroke={AXIS_COLOR} fontSize={9} />
-                                                <YAxis yAxisId="tokens" orientation="right" stroke={AXIS_COLOR} fontSize={9} tickFormatter={formatTokens} />
-                                                <Tooltip
-                                                  contentStyle={tooltipStyle}
-                                                  itemStyle={{ fontSize: '11px' }}
-                                                  labelStyle={{ fontSize: '11px', fontWeight: 'bold' }}
-                                                  labelFormatter={(value) => formatDateTime(String(value))}
-                                                  formatter={(value: number | string, name: string) => {
-                                                    const num = toNumber(value);
-                                                    return [name === 'Token' ? formatTokens(num) : num.toLocaleString(), name];
-                                                  }}
-                                                />
-                                                <Line yAxisId="requests" type="monotone" dataKey="requests" name="请求量" stroke={LINE_COLORS[0]} strokeWidth={1.75} dot={false} connectNulls />
-                                                <Line yAxisId="tokens" type="monotone" dataKey="tokens" name="Token" stroke={LINE_COLORS[1]} strokeWidth={1.75} dot={false} connectNulls />
-                                              </LineChart>
-                                            </ResponsiveContainer>
-                                          </div>
-                                        )}
-
-                                        <div className="rounded-lg border border-border bg-background overflow-hidden">
-                                          <div className="grid grid-cols-[minmax(0,1fr)_64px_72px_78px] gap-2 bg-muted/60 px-3 py-2 text-[10px] text-muted-foreground">
-                                            <span>模型</span><span className="text-right">请求</span><span className="text-right">Token</span><span className="text-right">费用</span>
-                                          </div>
-                                          {detail.model_distribution.length > 0 ? detail.model_distribution.map((model, modelIndex) => (
-                                            <div key={`${model.model || 'unknown'}-${modelIndex}`} className="grid grid-cols-[minmax(0,1fr)_64px_72px_78px] gap-2 border-t border-border px-3 py-2 text-xs">
-                                              <span className="truncate font-mono text-foreground" title={model.model || ''}>{model.model || '—'}</span>
-                                              <span className="text-right text-muted-foreground">{toNumber(model.request_count).toLocaleString()}</span>
-                                              <span className="text-right text-foreground">{formatTokens(getModelTokens(model))}</span>
-                                              <span className="text-right font-mono text-amber-600 dark:text-amber-400">{formatCost(toNumber(model.cost))}</span>
-                                            </div>
-                                          )) : (
-                                            <div className="border-t border-border px-3 py-5 text-center text-xs text-muted-foreground">暂无模型明细</div>
-                                          )}
-                                        </div>
-                                      </div>
-                                    ) : null}
-                                  </div>
-                                </td>
-                              </tr>
-                            )}
-                          </Fragment>
-                        );
-                      })}
-                    </tbody>
-                  </table>
-                </div>
-              </div>
-            )}
-
-            {/* Model Distribution Table */}
-            {modelData.length > 0 && (
-              <div className="bg-card border border-border rounded-xl overflow-hidden">
-                <div className="px-4 py-3 border-b border-border bg-muted/30">
-                  <h4 className="text-sm font-semibold text-foreground flex items-center gap-2">
-                    <Box className="w-3.5 h-3.5 text-primary" />
-                    模型分布
-                  </h4>
-                </div>
-                <div className="overflow-x-auto">
-                  <table className="w-full text-left text-sm">
-                    <thead className="bg-muted text-muted-foreground text-xs">
-                      <tr>
-                        <th className="px-4 py-2.5">模型</th>
-                        <th className="px-4 py-2.5 text-right">请求量</th>
-                        <th className="px-4 py-2.5 text-right">Token</th>
-                        <th className="px-4 py-2.5 text-right">费用</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-border">
-                      {modelData.map((entry, i) => (
-                        <tr key={`${entry.model || 'unknown'}-${i}`} className="hover:bg-muted/50 transition-colors">
-                          <td className="px-4 py-2.5 font-mono text-xs text-foreground">{entry.model || '—'}</td>
-                          <td className="px-4 py-2.5 text-right text-muted-foreground">{toNumber(entry.request_count).toLocaleString()}</td>
-                          <td className="px-4 py-2.5 text-right font-medium text-foreground">{getModelTokens(entry).toLocaleString()}</td>
-                          <td className="px-4 py-2.5 text-right font-mono text-amber-600 dark:text-amber-400">{entry.cost > 0 ? formatCost(entry.cost) : '—'}</td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              </div>
-            )}
-
-            {/* Error Logs (collapsible) */}
-            {errorData.length > 0 && (
-              <div className="bg-card border border-border rounded-xl overflow-hidden">
-                <button
-                  onClick={() => setErrorsExpanded(!errorsExpanded)}
-                  className="w-full px-4 py-3 flex items-center justify-between hover:bg-muted/30 transition-colors"
-                >
-                  <h4 className="text-sm font-semibold text-foreground flex items-center gap-2">
-                    <AlertCircle className="w-3.5 h-3.5 text-red-500" />
-                    最近错误列表
-                    <span className="bg-red-500/10 text-red-600 dark:text-red-500 text-xs px-1.5 py-0.5 rounded-full">
-                      {errorData.length}
-                    </span>
-                  </h4>
-                  {errorsExpanded
-                    ? <ChevronUp className="w-4 h-4 text-muted-foreground" />
-                    : <ChevronDown className="w-4 h-4 text-muted-foreground" />}
-                </button>
-                {errorsExpanded && (
-                  <div className="border-t border-border overflow-x-auto">
-                    <table className="w-full text-left text-sm">
-                      <thead className="bg-muted text-muted-foreground text-xs">
-                        <tr>
-                          <th className="px-4 py-2.5">时间</th>
-                          <th className="px-4 py-2.5">模型</th>
-                          <th className="px-4 py-2.5 text-center">状态码</th>
-                          <th className="px-4 py-2.5">Provider</th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-border">
-                        {errorData.map((err, i) => (
-                          <tr key={`${err.timestamp || 'unknown'}-${i}`} className="hover:bg-muted/50 transition-colors">
-                            <td className="px-4 py-2.5 text-xs text-muted-foreground whitespace-nowrap">{formatDateTime(err.timestamp)}</td>
-                            <td className="px-4 py-2.5 font-mono text-xs text-foreground">{err.model || '—'}</td>
-                            <td className="px-4 py-2.5 text-center">
-                              <span className="bg-red-500/10 text-red-600 dark:text-red-500 text-xs px-2 py-0.5 rounded font-mono">
-                                {err.status_code || '—'}
-                              </span>
-                            </td>
-                            <td className="px-4 py-2.5 text-xs text-muted-foreground">{err.provider || '—'}</td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
-                )}
-              </div>
-            )}
-
-            {/* Empty state */}
-            {!loading && !hasAnyData && (
-              <div className="text-center py-12 text-muted-foreground">
-                <BarChart3 className="w-12 h-12 mx-auto mb-3 opacity-30" />
-                <p className="text-sm">该 Key 在所选时间范围内暂无数据</p>
-              </div>
-            )}
-
-            <div className="h-6" />
-          </div>
-        </Dialog.Content>
-      </Dialog.Portal>
-    </Dialog.Root>
-  );
+  return <AnalyticsSheet open={open} onOpenChange={onOpenChange} title="Key 分析" minHours={24}
+    description={<><span>{apiKeyName || '未命名密钥'}</span><code>{maskKey(apiKeyValue)}</code></>}>
+    {hours => apiKeyValue && <AnalyticsReport key={apiKeyValue} apiKey={apiKeyValue} hours={hours} />}
+  </AnalyticsSheet>;
 }

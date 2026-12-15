@@ -1,6 +1,31 @@
-import { useId, useImperativeHandle, useLayoutEffect, useRef, useState, type ReactNode, type Ref } from 'react';
+import { forwardRef, useId, useImperativeHandle, useLayoutEffect, useRef, useState, type ReactNode, type Ref } from 'react';
 import { PlaneUnion } from './PlaneUnion';
 import './ChannelEditor.css';
+import type { ChannelEditorTab as Tab } from '../hooks/useChannelEditor';
+
+const tabs = ['basic', 'keys', 'models', 'routing', 'advanced'] as const;
+const titles = ['基础配置', '密钥', '模型', '路由', '高级'];
+export type ChannelPagesHandle = { go: (tab: Tab, smooth?: boolean) => void };
+type Props = {
+  initial: Tab;
+  counts: { keys?: number; models: number };
+  panels: Record<Tab, ReactNode>;
+  blocked: boolean;
+};
+
+export const ChannelPages = forwardRef<ChannelPagesHandle, Props>(function ChannelPages({ initial, counts, panels, blocked }, ref) {
+  return <ScrollPages tabs={tabs} initial={initial} label="渠道" controls={ref} blocked={blocked}
+    sectionClass={name => `channel-${name === 'models' ? 'model-section' : name}`}
+    title={(name, index) => {
+      const count = name === 'keys' || name === 'models' ? counts[name] : undefined;
+      return <>{titles[index]}{count != null && <span>{count}</span>}</>;
+    }}
+    panels={{
+      ...panels,
+      routing: <><h3 className="ce-section-title">路由配置</h3>{panels.routing}</>,
+      advanced: <><h3 className="ce-section-title">高级设置</h3>{panels.advanced}</>,
+    }} />;
+});
 
 type ScrollPagesProps<Page extends string> = {
   tabs: readonly Page[];

@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { Search, Trash2 } from 'lucide-react';
+import { PlaneSelect } from '../../components/PlaneSelect';
 import { apiFetch } from '../../lib/api';
 import { cleanupFields, cleanupPayload, initialCleanup, type CleanupDraft } from './fields';
 
@@ -54,12 +55,12 @@ export function LogCleanup() {
       <p>独立于页面顶部的配置保存操作。建议先预览匹配范围，清理后无法恢复。</p>
     </div></div>
     <div className="sy-filters">
-      <label>清理方式<select value={draft.action} onChange={e => update({ action: e.target.value as CleanupDraft['action'] })}>
-        <option value="clear_fields">清空指定字段，保留日志</option><option value="delete_rows">删除整条日志</option>
-      </select></label>
-      <label>时间范围<select value={draft.time} onChange={e => update({ time: e.target.value as CleanupDraft['time'] })}>
-        <option value="older_than_hours">早于指定小时数</option><option value="custom_range">自定义时间范围</option><option value="all">不限时间</option>
-      </select></label>
+      <label>清理方式<PlaneSelect label="清理方式" value={draft.action}
+        options={[{ value: 'clear_fields', label: '清空指定字段，保留日志' }, { value: 'delete_rows', label: '删除整条日志' }]}
+        onChange={action => update({ action: action as CleanupDraft['action'] })} /></label>
+      <label>时间范围<PlaneSelect label="时间范围" value={draft.time}
+        options={[{ value: 'older_than_hours', label: '早于指定小时数' }, { value: 'custom_range', label: '自定义时间范围' }, { value: 'all', label: '不限时间' }]}
+        onChange={time => update({ time: time as CleanupDraft['time'] })} /></label>
       {draft.time === 'older_than_hours' && <label>早于多少小时<input type="number" min={1} max={87600} value={draft.hours} onChange={e => update({ hours: e.target.value })} /></label>}
       {draft.time === 'custom_range' && <>
         <label>开始时间<input type="datetime-local" value={draft.start} onChange={e => update({ start: e.target.value })} /></label>
@@ -69,9 +70,9 @@ export function LogCleanup() {
       <label>模型<input value={draft.model} onChange={e => update({ model: e.target.value })} placeholder="模型名称或片段" /></label>
       <label>API Key<input value={draft.api_key} onChange={e => update({ api_key: e.target.value })} placeholder="名称、分组或前缀" /></label>
       <label>状态码<input value={draft.codes} onChange={e => update({ codes: e.target.value })} placeholder="400, 401, 429" /></label>
-      <label>请求结果<select value={draft.result} onChange={e => update({ result: e.target.value as CleanupDraft['result'] })}>
-        <option value="all">全部请求</option><option value="success">仅成功</option><option value="failed">仅失败</option>
-      </select></label>
+      <label>请求结果<PlaneSelect label="请求结果" value={draft.result}
+        options={[{ value: 'all', label: '全部请求' }, { value: 'success', label: '仅成功' }, { value: 'failed', label: '仅失败' }]}
+        onChange={result => update({ result: result as CleanupDraft['result'] })} /></label>
       <label className="sy-check"><input type="checkbox" checked={draft.flagged} onChange={e => update({ flagged: e.target.checked })} />仅清理已标记的日志</label>
     </div>
     {deleting ? <p className="sy-danger">本次操作会删除符合条件的整条日志，包括基础统计信息。</p> : <fieldset className="sy-fields">

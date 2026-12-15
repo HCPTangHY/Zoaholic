@@ -1,26 +1,30 @@
-import { useState, useEffect, useMemo, type ReactNode } from 'react';
+import { useState, useEffect, useMemo, useCallback, type ReactNode, type ComponentProps } from 'react';
 import { useAuthStore } from '../store/authStore';
 import { apiFetch } from '../lib/api';
-import { keyTreeRows, ownKeyFields, retainKeyOverrides, inheritedKeyValue, splitKeyQuota } from '../lib/keyHierarchy.mjs';
+import { ownKeyFields, retainKeyOverrides, inheritedKeyValue, splitKeyQuota } from '../lib/keyHierarchy.mjs';
 import { buildEnabledPluginValue as buildPluginEntryValue, parseEnabledPluginValue, type EnabledPluginValue } from '../lib/pluginEntries';
 import { toastSuccess, toastError, toastWarning } from '../components/Toast';
 import {
-  Key, Plus, RefreshCw, Copy, Trash2, Edit, Save, X, Search,
-  Folder, CheckCircle2, AlertCircle, AlertTriangle,
-  Wand2, Wallet, Brain, Download, Check, Ban, BarChart3,
-  ShieldCheck, Puzzle, ArrowRight, Smartphone, PackageCheck,
-  Globe, Zap, Power, PowerOff
+  Key, Plus, RefreshCw, Save, X, Search, ChevronRight, Trash2,
+  Wand2, Wallet, Download, Check, Ban, ShieldCheck, Puzzle,
+  ArrowRight, PackageCheck, Eye, EyeOff,
 } from 'lucide-react';
 import * as Dialog from '@radix-ui/react-dialog';
 import { KeyAnalyticsSheet } from '../components/KeyAnalyticsSheet';
 import { KeyBranchUsage } from '../components/KeyBranchUsage';
 import { InheritedKeyField } from '../components/InheritedKeyField';
-import { QuotaArcs } from './channels/components/QuotaComponents';
+import { ScrollPages } from './channels/components/ChannelPages';
+import { KeyList } from './admin/KeyList';
+import { maskKey, nameOf, type EditorPage } from './admin/keyRows';
 import { InterceptorSheet } from '../components/InterceptorSheet';
-import { PluginParamsForm, type ParamSchema } from '../components/PluginParamsForm';
+import { PlaneUnion } from './channels/components/PlaneUnion';
+import { KeyTags } from './admin/KeyTags';
+import './admin/KeyEditor.css';
+import { PluginParamsForm } from '../components/PluginParamsForm';
+import { PlaneSelect } from '../components/PlaneSelect';
 
 // ========== Types ==========
-interface ApiKeyData {
+export interface ApiKeyData {
   id?: string;
   parent_id?: string;
   api: string;
@@ -50,14 +54,28 @@ interface ApiKeyData {
   };
 }
 
-interface ApiKeyState {
+export interface ApiKeyState {
   enabled: boolean;
   credits: number | null;
   total_cost: number;
   created_at: string;
 }
 
-interface QuotaDisplayItem {
+type KeyPlugin = ComponentProps<typeof InterceptorSheet>['allPlugins'][number] & { name?: string };
+
+interface QuotaStatus {
+  group_by?: string[];
+  measure?: string;
+  label?: string;
+  current: number;
+  remaining: number;
+  limit: number;
+  period?: string | number;
+  window?: string;
+  reset_at?: number;
+}
+
+export interface QuotaDisplayItem {
   label: string;
   current: number;
   limit: number;
@@ -68,10 +86,7 @@ interface QuotaDisplayItem {
   groupLabel: string;
 }
 
-interface QuotaDisplayGroup {
-  label: string;
-  items: QuotaDisplayItem[];
-}
+const editorPages: EditorPage[] = ['基础', '权限', '配额', '访问控制', '插件'];
 
 type QuotaScopeValue = 'key' | 'ip';
 type QuotaMetricValue = 'request' | 'cost' | 'token' | 'token_in' | 'token_out' | 'unique_ip';
@@ -141,11 +156,6 @@ function normalizeDimensionalQuotaRules(value: unknown): DimensionalQuotaRule[] 
     }];
   });
 }
-
-const QUOTA_SCOPE_OPTIONS: { value: QuotaScopeValue; label: string }[] = [
-  { value: 'key', label: 'Key 级' },
-  { value: 'ip', label: 'Per-IP' },
-];
 
 const QUOTA_METRIC_OPTIONS: { value: QuotaMetricValue; label: string; scopes: QuotaScopeValue[] }[] = [
   { value: 'request', label: '请求次数', scopes: ['key', 'ip'] },
@@ -220,157 +230,84 @@ function getQuotaStatusKeyFromConfig(key: string): string {
   return `${parsed.scope}:${metric}:${parsed.scope === 'ip' ? 'default' : parsed.qualifier}`;
 }
 
-// ── Key Pipeline 辅助组件（复制自 PipelineView.tsx） ──
-// 修改原因：Admin.tsx 的 Key Pipeline 面板原先使用 select 下拉和简陋卡片，与渠道面板风格不一致。
-// 修改方式：从 PipelineView.tsx 抄入 DetailPanel、PluginCard、PluginAddDropdown 及 parseEnabledPlugin/buildEnabledPluginValue。
-// 目的：让 Key 的入站/出站面板与渠道 Pipeline 使用完全一致的 UI 组件。
-
-function parseEnabledPlugin(value: EnabledPluginValue) {
-  return parseEnabledPluginValue(value);
+function supportsStage(plugin: KeyPlugin | undefined, stage: 'inbound' | 'outbound') {
+  if (stage === 'outbound') return Boolean(plugin?.key_outbound_interceptors?.length);
+  return !plugin || Boolean(plugin.inbound_interceptors?.length || plugin.channel_inbound_interceptors?.length);
 }
 
-function buildEnabledPluginValue(name: string, opts: string): EnabledPluginValue {
-  return buildPluginEntryValue(name, opts);
-}
-
-function DetailPanel({ icon, title, desc, children }: { icon: ReactNode; title: string; desc: string; children: ReactNode }) {
-  return (
-    <>
-      <div className="flex items-center gap-2 px-4 py-2.5 border-b border-border">
-        {icon && <span className="text-muted-foreground">{icon}</span>}
-        <span className="text-sm font-semibold">{title}</span>
-        <span className="text-xs text-muted-foreground ml-auto">{desc}</span>
-      </div>
-      <div className="p-4">{children}</div>
-    </>
-  );
-}
-
-function PluginCard({ name, opts, hasOpts, description, paramsSchema, paramsHint, onRemove, onOptsChange }: {
-  name: string;
-  opts?: string;
-  hasOpts: boolean;
-  description?: string;
-  paramsSchema?: ParamSchema[];
-  paramsHint?: string;
-  onRemove: () => void;
-  onOptsChange: (opts: string) => void;
-}) {
-  const schema = Array.isArray(paramsSchema) ? paramsSchema : [];
-  const shouldShowParams = schema.length > 0 || hasOpts;
-
-  return (
-    <div className="bg-card border border-border rounded-md px-3 py-2">
-      <div className="flex items-start gap-1.5">
-        <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 flex-shrink-0 mt-1.5" />
-        <div className="min-w-0 flex-1">
-          <div className="flex items-center gap-1.5 min-w-0">
-            <span className="text-xs font-semibold truncate">{name}</span>
-            {description && <span className="text-[10px] text-muted-foreground truncate ml-auto">{description}</span>}
-          </div>
-          {opts && (
-            <div className="flex gap-1 mt-1.5 flex-wrap">
-              {opts.split(',').map((o: string, j: number) => (
-                <span key={j} className="bg-primary/10 text-primary text-[10px] px-1.5 py-0.5 rounded font-mono">{o.trim()}</span>
-              ))}
-            </div>
-          )}
-          {shouldShowParams && (
-            <div className="mt-1.5">
-              <PluginParamsForm
-                options={opts || ''}
-                schema={schema}
-                paramsHint={paramsHint}
-                onChange={onOptsChange}
-                size="compact"
-              />
-            </div>
-          )}
-        </div>
-        <button type="button" onClick={onRemove} className="shrink-0 text-muted-foreground hover:text-destructive" title="移除插件">
-          <X className="w-3 h-3" />
-        </button>
-      </div>
-    </div>
-  );
-}
-
-type KeyPluginStage = 'inbound' | 'outbound';
-
-function PluginAddDropdown({ stage, allPlugins, enabledPluginNames, openMenu, setOpenMenu, onAdd, onOpenPluginSheet }: {
-  stage: KeyPluginStage;
-  allPlugins: any[];
-  enabledPluginNames: Set<string>;
-  openMenu: string | null;
-  setOpenMenu: (stage: string | null) => void;
-  onAdd: (pluginName: string) => void;
+function KeyPipeline({ plugins, entries, onOpenPluginSheet, onAdd, onRemove, onChange }: {
+  plugins: KeyPlugin[];
+  entries: EnabledPluginValue[];
   onOpenPluginSheet: () => void;
+  onAdd: (name: string) => void;
+  onRemove: (index: number) => void;
+  onChange: (index: number, name: string, options: string) => void;
 }) {
-  const isOpen = openMenu === stage;
-  const candidates = useMemo(() => {
-    // 修改原因：入站面板过滤有 inbound_interceptors 或 channel_inbound_interceptors 的插件；出站面板过滤有 key_outbound_interceptors 的插件。
-    // 修改方式：根据 stage 选择过滤字段。
-    // 目的：让 Key Pipeline 的快速添加菜单与渠道面板一样按阶段过滤。
-    return allPlugins.filter((plugin: any) => {
-      const pluginName = String(plugin?.plugin_name || plugin?.name || '').trim();
-      if (!pluginName || enabledPluginNames.has(pluginName)) return false;
-      if (stage === 'inbound') {
-        return (plugin.inbound_interceptors?.length ?? 0) > 0 || (plugin.channel_inbound_interceptors?.length ?? 0) > 0;
-      }
-      return (plugin.key_outbound_interceptors?.length ?? 0) > 0;
-    });
-  }, [allPlugins, enabledPluginNames, stage]);
-
-  return (
-    <div className="relative inline-flex" data-plugin-add-menu>
-      <button type="button" onClick={() => setOpenMenu(isOpen ? null : stage)} className="text-xs text-primary hover:text-primary/80 flex items-center gap-1">
-        <Plus className="w-3.5 h-3.5" /> 添加
-      </button>
-      {isOpen && (
-        <div className="absolute left-0 top-full z-30 mt-1 w-72 rounded-lg border border-border bg-card p-1 shadow-lg">
-          <div className="max-h-56 overflow-y-auto py-1">
-            {candidates.length === 0 ? (
-              <div className="px-3 py-2 text-xs text-muted-foreground">没有可添加的插件。</div>
-            ) : candidates.map((plugin: any) => (
-              <button
-                key={plugin.plugin_name || plugin.name}
-                type="button"
-                onClick={() => onAdd(plugin.plugin_name || plugin.name)}
-                className="w-full rounded px-3 py-2 text-left hover:bg-muted"
-              >
-                <div className="text-xs font-medium text-foreground">{plugin.plugin_name || plugin.name}</div>
-                {plugin.description && <div className="mt-0.5 truncate text-[10px] text-muted-foreground">{plugin.description}</div>}
-              </button>
-            ))}
-          </div>
-          <button
-            type="button"
-            onClick={() => { setOpenMenu(null); onOpenPluginSheet(); }}
-            className="mt-1 w-full rounded border-t border-border px-3 py-2 text-left text-xs text-primary hover:bg-muted"
-          >
-            完整配置 →
-          </button>
+  const [stage, setStage] = useState<'inbound' | 'outbound'>('inbound');
+  const selected = entries.map((value, index) => {
+    const item = parseEnabledPluginValue(value);
+    const info = plugins.find(plugin => (plugin.plugin_name || plugin.name) === item.name);
+    return { ...item, index, info };
+  });
+  const inbound = selected.filter(item => supportsStage(item.info, 'inbound'));
+  const outbound = selected.filter(item => supportsStage(item.info, 'outbound'));
+  const current = stage === 'inbound' ? inbound : outbound;
+  const candidates = plugins.flatMap(plugin => {
+    const name = plugin.plugin_name || plugin.name;
+    if (!name || !supportsStage(plugin, stage) || selected.some(item => item.name === name)) return [];
+    return [{ value: name, label: name, detail: plugin.description || undefined }];
+  });
+  return <PlaneUnion className="ke-pipeline" animate header={<>
+    <button aria-pressed={stage === 'inbound'} data-plane-active={stage === 'inbound'} onClick={() => setStage('inbound')}>
+      <ShieldCheck />入站<span>{inbound.length}</span>
+    </button>
+    <ArrowRight aria-hidden="true" />
+    <button aria-pressed={stage === 'outbound'} data-plane-active={stage === 'outbound'} onClick={() => setStage('outbound')}>
+      <PackageCheck />出站<span>{outbound.length}</span>
+    </button>
+    <button className="ke-link" onClick={onOpenPluginSheet}><Puzzle />插件配置</button>
+  </>}>
+    <p className="ke-note">{stage === 'inbound' ? '鉴权后、分配渠道前执行。' : '渠道返回后、响应客户端前执行。'}</p>
+    {current.map(item => {
+      const schema = item.info?.metadata?.params_schema;
+      return <div className="ke-plugin" key={`${item.index}-${item.name}`}>
+        <div className="ke-between"><code>{item.name}</code><span>{item.info?.description}</span>
+          <button className="ke-remove" aria-label={`移除插件 ${item.name}`} onClick={() => onRemove(item.index)}><X /></button>
         </div>
-      )}
-    </div>
-  );
+        {(schema?.length || item.hasOpts) ? <PluginParamsForm size="compact" schema={schema} options={item.opts || ''}
+          paramsHint={item.info?.metadata?.params_hint} onChange={options => onChange(item.index, item.name, options)} /> : null}
+      </div>;
+    })}
+    {!current.length && <p className="ke-note">此阶段尚未启用插件。</p>}
+    <PlaneSelect label="添加插件" action={candidates.length ? '添加插件' : undefined} value="" placeholder="无可添加的插件"
+      disabled={!candidates.length} searchable onChange={onAdd} options={candidates} />
+  </PlaneUnion>;
+}
+
+// 仅在首次挂载时决定展开状态，输入限额或删除前一条规则不会收起当前表单。
+function RuleDetails({ initialOpen, children }: { initialOpen: boolean; children: ReactNode }) {
+  const [open, setOpen] = useState(initialOpen);
+  return <details className="ke-rule" open={open} onToggle={e => setOpen(e.currentTarget.open)}>{children}</details>;
 }
 
 export default function Admin() {
   const { token } = useAuthStore();
   const [keys, setKeys] = useState<ApiKeyData[]>([]);
   const [effectiveKeys, setEffectiveKeys] = useState<Record<string, ApiKeyData>>({});
-  const [collapsedKeys, setCollapsedKeys] = useState<Set<string>>(new Set());
+  const [initialPage, setInitialPage] = useState<EditorPage>('基础');
+  const [revealed, setRevealed] = useState(false);
   const [formParentId, setFormParentId] = useState('');
   const [overrideFields, setOverrideFields] = useState<Set<string>>(new Set());
   const [overrideDrafts, setOverrideDrafts] = useState<Record<string, string>>({});
-  const treeRows = useMemo(() => keyTreeRows(keys, collapsedKeys), [keys, collapsedKeys]);
   const [keyStates, setKeyStates] = useState<Record<string, ApiKeyState>>({});
   // 修改原因：列表额度展示要优先使用 Phase 2 统一配额运行时状态，而不是旧 credits 余额状态。
   // 修改方式：单独保存 /v1/api_keys_states 返回的 quota_states，按 API Key 查询展示。
   // 目的：让配置了 quota 的 Key 可以显示 cost、request、token 等统一维度的剩余额度。
-  const [quotaStates, setQuotaStates] = useState<Record<string, Record<string, any>>>({});
+  const [quotaStates, setQuotaStates] = useState<Record<string, Record<string, QuotaStatus>>>({});
+  const [stateUnavailable, setStateUnavailable] = useState(false);
+  const [configUnavailable, setConfigUnavailable] = useState(false);
   const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
   const [analyticsKey, setAnalyticsKey] = useState<{api: string; name?: string} | null>(null);
   // 修改原因：Key Analytics 需要与 Channel Analytics 一样由列表按钮打开侧滑 Sheet，而不是用 analyticsKey 是否为空隐式控制。
   // 修改方式：增加独立 open 状态，关闭 Sheet 时再清空当前 Key。
@@ -402,17 +339,9 @@ export default function Admin() {
   const [formBasePreferences, setFormBasePreferences] = useState<Record<string, unknown>>({});
   const [formPluginPreferenceOverrides, setFormPluginPreferenceOverrides] = useState<Record<string, unknown>>({});
   const [formPluginPreferenceDeletes, setFormPluginPreferenceDeletes] = useState<string[]>([]);
-  const [allPlugins, setAllPlugins] = useState<any[]>([]);
-  const [activeKeyNode, setActiveKeyNode] = useState<string | null>(null);
-  const [openAddMenu, setOpenAddMenu] = useState<string | null>(null);
+  const [allPlugins, setAllPlugins] = useState<KeyPlugin[]>([]);
   const [showPluginSheet, setShowPluginSheet] = useState(false);
   const [resettingQuotaKey, setResettingQuotaKey] = useState<string | null>(null);
-
-  // Input states
-  const [groupInput, setGroupInput] = useState('');
-  const [modelInput, setModelInput] = useState('');
-  const [excludedChannelInput, setExcludedChannelInput] = useState('');
-  const [excludedModelInput, setExcludedModelInput] = useState('');
 
   // Credits Dialog
   const [isCreditsOpen, setIsCreditsOpen] = useState(false);
@@ -462,34 +391,41 @@ export default function Admin() {
       const headers = { Authorization: `Bearer ${token}` };
       const [configRes, statesRes, pluginsRes] = await Promise.all([
         apiFetch('/v1/api_config', { headers }),
-        apiFetch('/v1/api_keys_states', { headers }),
+        apiFetch('/v1/api_keys_states', { headers }).catch(() => null),
         // 修改原因：Key Pipeline 需要读取各阶段拦截器和 metadata.params_schema，普通 /v1/plugins 不含这些字段。
         // 修改方式：与渠道面板一样使用 /v1/plugins/interceptors 作为插件能力来源。
         // 目的：让 Key 面板的添加菜单、阶段过滤和参数表单与渠道 Pipeline 完全一致。
         apiFetch('/v1/plugins/interceptors', { headers }).catch(() => null)
       ]);
 
-      if (configRes.ok) {
-        const config = await configRes.json();
-        const apiConfig = config.api_config || config;
-        setKeys(apiConfig.api_keys || []);
-        setEffectiveKeys(config.effective_keys || {});
-
-      }
-      if (statesRes.ok) {
+      // 保存会写回整份密钥列表。读取失败时保留旧列表供查看，刷新成功后才能继续写入。
+      if (!configRes.ok) throw new Error('读取密钥配置失败');
+      const config = await configRes.json();
+      const apiConfig = config.api_config || config;
+      if (!Array.isArray(apiConfig.api_keys)) throw new Error('未收到完整的密钥列表');
+      setKeys(apiConfig.api_keys);
+      setEffectiveKeys(config.effective_keys || {});
+      setConfigUnavailable(false);
+      if (statesRes?.ok) {
         const states = await statesRes.json();
         setKeyStates(states.api_keys_states || {});
         // 修改原因：后端现在会在旧 api_keys_states 外附加 quota_states，前端列表要同步缓存新状态。
         // 修改方式：读取 states.quota_states，不存在时回退为空对象，避免旧后端响应报错。
         // 目的：让列表展示可以优先使用统一配额运行时数据。
         setQuotaStates(states.quota_states || {});
+        setStateUnavailable(false);
+      } else {
+        setKeyStates({});
+        setQuotaStates({});
+        setStateUnavailable(true);
       }
       if (pluginsRes?.ok) {
         const pd = await pluginsRes.json();
         setAllPlugins(Array.isArray(pd.interceptor_plugins) ? pd.interceptor_plugins : Array.isArray(pd.plugins) ? pd.plugins : Array.isArray(pd) ? pd : []);
       }
     } catch (err) {
-      console.error('Failed to load API keys:', err);
+      setConfigUnavailable(true);
+      toastError(err, '加载密钥列表失败');
     } finally {
       setLoading(false);
     }
@@ -505,19 +441,6 @@ export default function Admin() {
 
   // eslint-disable-next-line react-hooks/exhaustive-deps
   useEffect(() => { fetchData(); }, []);
-
-  // 修改原因：快速添加菜单用 absolute 定位弹出，需要点击外部时自动关闭。
-  // 修改方式：openAddMenu 打开时监听 document mousedown，点击不在 data-plugin-add-menu 容器内则关闭。
-  // 目的：保持与渠道 Pipeline 一致的 dropdown 交互体验。
-  useEffect(() => {
-    if (!openAddMenu) return;
-    const closeOnOutsideClick = (event: MouseEvent) => {
-      const target = event.target as HTMLElement | null;
-      if (!target?.closest('[data-plugin-add-menu]')) setOpenAddMenu(null);
-    };
-    document.addEventListener('mousedown', closeOnOutsideClick);
-    return () => document.removeEventListener('mousedown', closeOnOutsideClick);
-  }, [openAddMenu]);
 
   const currentKeyPluginPreferences = useMemo(() => {
     // 修改原因：完整插件配置面板会写入 metadata.provider_config 指定的 preferences 字段。
@@ -560,23 +483,18 @@ export default function Admin() {
   };
 
   const handleEditSheetOpenChange = (open: boolean) => {
+    if (saving) return;
     setIsSheetOpen(open);
     if (!open) {
       setShowPluginSheet(false);
-      setOpenAddMenu(null);
-      setActiveKeyNode(null);
     }
   };
 
   // ========== Sheet Handlers ==========
-  const openSheet = (index: number | null = null, copyFrom: ApiKeyData | null = null, parentId = '') => {
+  const openSheet = (index: number | null = null, copyFrom: ApiKeyData | null = null, parentId = '', page: EditorPage = '基础') => {
+    setInitialPage(page);
+    setRevealed(false);
     setEditingIndex(index);
-    setGroupInput('');
-    setModelInput('');
-    setExcludedChannelInput('');
-    setExcludedModelInput('');
-    setOpenAddMenu(null);
-    setActiveKeyNode(null);
     setShowPluginSheet(false);
     setFormPluginPreferenceOverrides({});
     setFormPluginPreferenceDeletes([]);
@@ -707,34 +625,6 @@ export default function Admin() {
     }
   };
 
-  // ========== Groups ==========
-  const addGroup = () => {
-    const val = groupInput.trim();
-    if (val && !formGroups.includes(val)) {
-      setFormGroups([...formGroups, val]);
-    }
-    setGroupInput('');
-  };
-
-  const removeGroup = (g: string) => {
-    const newGroups = formGroups.filter(x => x !== g);
-    setFormGroups(newGroups);
-  };
-
-  // ========== Models ==========
-  const addModelsFromInput = () => {
-    const parts = modelInput.split(/[,\s]+/).map(s => s.trim()).filter(Boolean);
-    if (parts.length > 0) {
-      const newModels = [...new Set([...formModels, ...parts])];
-      setFormModels(newModels);
-    }
-    setModelInput('');
-  };
-
-  const removeModel = (m: string) => {
-    setFormModels(formModels.filter(x => x !== m));
-  };
-
   const clearAllModels = () => {
     if (formModels.length === 0) return;
     if (confirm('确定要清空所有模型规则吗？')) {
@@ -743,9 +633,10 @@ export default function Admin() {
   };
 
   // ========== Fetch Models by Groups ==========
+  const modelGroups = formParentId && !overrideFields.has('groups')
+    ? effectiveKeys[formParentId]?.groups ?? ['default'] : formGroups;
   const openFetchModelsDialog = async () => {
-    const groups = formParentId && !overrideFields.has('groups')
-      ? effectiveKeys[formParentId]?.groups ?? ['default'] : formGroups;
+    const groups = modelGroups;
     if (!groups.length) { toastWarning('当前没有授权分组'); return; }
     setFetchingModels(true);
     setModelSearchQuery('');
@@ -794,20 +685,11 @@ export default function Admin() {
     setSelectedModels(newSet);
   };
 
-  const selectAllVisible = () => {
-    const filtered = fetchedModels.filter(m =>
-      !modelSearchQuery || m.toLowerCase().includes(modelSearchQuery.toLowerCase())
-    );
-    setSelectedModels(new Set(filtered));
-  };
-
+  const selectAllVisible = () => setSelectedModels(new Set([...selectedModels, ...filteredFetchedModels]));
   const deselectAllVisible = () => {
-    const filtered = new Set(fetchedModels.filter(m =>
-      !modelSearchQuery || m.toLowerCase().includes(modelSearchQuery.toLowerCase())
-    ));
-    const newSet = new Set(selectedModels);
-    filtered.forEach(m => newSet.delete(m));
-    setSelectedModels(newSet);
+    const next = new Set(selectedModels);
+    filteredFetchedModels.forEach(model => next.delete(model));
+    setSelectedModels(next);
   };
 
   const confirmFetchModels = () => {
@@ -823,6 +705,7 @@ export default function Admin() {
 
   // ========== Save ==========
   const handleSave = async () => {
+    if (saving || loading) return;
     if (!formApi.trim()) {
       toastWarning('API Key 不能为空');
       return;
@@ -916,6 +799,7 @@ export default function Admin() {
       return;
     }
 
+    setSaving(true);
     const newKeys = [...keys];
     if (editingIndex !== null) {
       // 修改原因：target 由表单字段整体重建，不含原条目的 enabled 字段。
@@ -943,6 +827,8 @@ export default function Admin() {
       }
     } catch {
       toastError('网络错误');
+    } finally {
+      setSaving(false);
     }
   };
 
@@ -953,11 +839,7 @@ export default function Admin() {
   // 修改方式：切换 api_keys 条目的 enabled 字段（禁用时写 false，启用时删除字段），整体提交 api_keys。
   // 目的：禁用后该 Key 请求被拒绝但配置与统计数据保留，可随时恢复。
   const handleToggleEnabled = async (index: number) => {
-    const keyObj = keys[index];
-    const name = keyObj.name || keyObj.api?.slice(0, 12) + '...';
-    const disabling = keyObj.enabled !== false;
-    if (!confirm(`确定要${disabling ? '禁用' : '启用'} API Key "${name}" 吗？${disabling ? '\n禁用后该 Key 的所有请求都会被拒绝，但配置与统计数据保留。' : ''}`)) return;
-
+    const disabling = keys[index].enabled !== false;
     const newKeys = keys.map((k, i) => {
       if (i !== index) return k;
       const next: ApiKeyData = { ...k };
@@ -989,13 +871,10 @@ export default function Admin() {
   // ========== Delete ==========
   const handleDelete = async (index: number) => {
     const keyObj = keys[index];
-    const name = keyObj.name || keyObj.api?.slice(0, 12) + '...';
     if (keys.some(key => key.parent_id && key.parent_id === keyObj.id)) {
       toastWarning('请先迁移或删除下级 Key，再删除此 Key');
       return;
     }
-    if (!confirm(`确定要删除 API Key "${name}" 吗？`)) return;
-
     const newKeys = keys.filter((_, i) => i !== index);
     try {
       const res = await apiFetch('/v1/api_config/update', {
@@ -1018,15 +897,12 @@ export default function Admin() {
 
   // ========== Clear All Keys ==========
   const handleClearAllKeys = async () => {
-    if (!token) return;
-    if (keys.length === 0) return;
-    if (!confirm(`确定要清空全部 API Keys 吗？（共 ${keys.length} 个，将无法恢复）`)) return;
-
+    if (!token || !keys.length || keys.some(key => key.parent_id)) return;
     try {
       const res = await apiFetch('/v1/api_config/update', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-        body: JSON.stringify({ api_keys: [] })
+        body: JSON.stringify({ api_keys: [], replace_all: true })
       });
       if (res.ok) {
         setKeys([]);
@@ -1072,20 +948,13 @@ export default function Admin() {
   };
 
   // ========== Helpers ==========
-  const getStatusInfo = (keyStr: string) => {
-    const state = keyStates[keyStr];
-    if (!state) return { icon: <AlertCircle className="w-3.5 h-3.5" />, label: '未知', cls: 'bg-muted text-muted-foreground' };
-    if (state.enabled) return { icon: <CheckCircle2 className="w-3.5 h-3.5" />, label: '启用中', cls: 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-500 border border-emerald-500/20' };
-    return { icon: <AlertTriangle className="w-3.5 h-3.5" />, label: '已停用', cls: 'bg-red-500/10 text-red-600 dark:text-red-500 border border-red-500/20' };
-  };
-
-  const getQuotaInfo = (keyStr: string) => {
+  const getQuotaInfo = useCallback((keyStr: string) => {
     // 修改原因：后端 quota_states 已从 request:default 迁移到 key:request:default，需要前端理解 scope、metric、qualifier 三段结构。
     // 修改方式：解析每个状态 key，按 scope 分组，并用所有维度的最低剩余百分比作为主弧线。
     // 目的：列表既能兼容旧状态格式，又能展示 Key 级、Per-IP 和模型级的正交配额状态。
     const qs = quotaStates[keyStr];
     if (!qs || Object.keys(qs).length === 0) {
-      return { text: '无配额', items: [] as QuotaDisplayItem[], groups: [] as QuotaDisplayGroup[] };
+      return { items: [] as QuotaDisplayItem[] };
     }
 
     const scopeOrder: Record<string, number> = { key: 0, ip: 1, model: 2 };
@@ -1093,22 +962,20 @@ export default function Admin() {
     const items: QuotaDisplayItem[] = [];
     for (const [statusKey, value] of Object.entries(qs)) {
       if (!value || typeof value !== 'object') continue;
-      const isDimensional = statusKey.startsWith('rule:') && Array.isArray((value as any).group_by);
-      const parsed = isDimensional
+      const dimensions = statusKey.startsWith('rule:') && Array.isArray(value.group_by) ? value.group_by : null;
+      const parsed = dimensions
         ? {
-            scope: ((value as any).group_by as string[]).join('+') || 'key',
-            metric: (value as any).measure === 'ip' ? 'unique_ip' : String((value as any).measure || 'request'),
-            qualifier: String((value as any).label || 'default'),
+            scope: dimensions.join('+') || 'key',
+            metric: value.measure === 'ip' ? 'unique_ip' : value.measure || 'request',
+            qualifier: value.label || 'default',
           }
         : parseQuotaStatusKey(statusKey);
-      const current = Number((value as any).current || 0);
-      const limit = Number((value as any).limit || 0);
-      const remainingRaw = (value as any).remaining;
-      const remaining = Number(remainingRaw !== undefined ? remainingRaw : Math.max(0, limit - current));
-      const groupLabel = isDimensional
-        ? (((value as any).group_by as string[]).length > 0
-            ? `按 ${((value as any).group_by as string[]).map(dimension => QUOTA_SCOPE_LABELS[dimension] || dimension).join(' × ')}`
-            : 'Key 级')
+      const current = Number(value.current ?? 0);
+      const limit = Number(value.limit ?? 0);
+      const remaining = Number(value.remaining ?? Math.max(0, limit - current));
+      if (![current, limit, remaining].every(Number.isFinite)) continue;
+      const groupLabel = dimensions?.length
+        ? `按 ${dimensions.map(dimension => QUOTA_SCOPE_LABELS[dimension] || dimension).join(' × ')}`
         : (QUOTA_SCOPE_LABELS[parsed.scope] || parsed.scope);
       const metricLabel = QUOTA_METRIC_LABELS[parsed.metric] || parsed.metric;
       const qualifierLabel = parsed.qualifier && parsed.qualifier !== 'default' ? ` · ${parsed.qualifier}` : '';
@@ -1125,43 +992,8 @@ export default function Admin() {
     }
 
     items.sort((a, b) => (scopeOrder[a.scope] ?? 99) - (scopeOrder[b.scope] ?? 99) || (metricOrder[a.metric] ?? 99) - (metricOrder[b.metric] ?? 99));
-    const groups = items.reduce<QuotaDisplayGroup[]>((acc, item) => {
-      let group = acc.find(g => g.label === item.groupLabel);
-      if (!group) {
-        group = { label: item.groupLabel, items: [] };
-        acc.push(group);
-      }
-      group.items.push(item);
-      return acc;
-    }, []);
-
-    let percent: number | undefined;
-    const pcts = items
-      .filter(i => i.limit > 0)
-      .map(i => Math.max(0, (i.remaining / i.limit) * 100));
-    if (pcts.length > 0) percent = Math.min(...pcts);
-
-    const fmtNum = (n: number) => n >= 1e6 ? `${(n/1e6).toFixed(1)}M` : n >= 1e3 ? `${(n/1e3).toFixed(1)}K` : `${Math.round(n)}`;
-    const keyCost = items.find(i => i.scope === 'key' && i.metric === 'cost') || items.find(i => i.metric === 'cost');
-    const keyReq = items.find(i => i.scope === 'key' && i.metric === 'request') || items.find(i => i.metric === 'request');
-    const tokenOut = items.find(i => i.scope === 'key' && i.metric === 'token_out') || items.find(i => i.metric === 'token_out');
-    const tokenIn = items.find(i => i.scope === 'key' && i.metric === 'token_in') || items.find(i => i.metric === 'token_in');
-    const tokenItem = items.find(i => i.scope === 'key' && i.metric === 'token') || items.find(i => i.metric === 'token');
-    const uniqueIp = items.find(i => i.metric === 'unique_ip');
-
-    if (keyCost) return { text: `$${keyCost.remaining.toFixed(2)}`, items, groups, percent };
-    if (keyReq) return { text: `${fmtNum(keyReq.remaining)}/${fmtNum(keyReq.limit)} 次`, items, groups, percent };
-    if (tokenOut) return { text: `${fmtNum(tokenOut.remaining)}/${fmtNum(tokenOut.limit)} out`, items, groups, percent };
-    if (tokenIn) return { text: `${fmtNum(tokenIn.remaining)}/${fmtNum(tokenIn.limit)} in`, items, groups, percent };
-    if (tokenItem) return { text: `${fmtNum(tokenItem.remaining)}/${fmtNum(tokenItem.limit)} tok`, items, groups, percent };
-    if (uniqueIp) return { text: `${Math.round(uniqueIp.current)}/${Math.round(uniqueIp.limit)} IP`, items, groups, percent };
-
-    return { text: '已配置', items, groups, percent };
-  };
-
-  const copyToClipboard = (text: string) => {
-    navigator.clipboard.writeText(text);
-  };
+    return { items };
+  }, [quotaStates]);
 
   const openKeyAnalytics = (keyObj: ApiKeyData) => {
     // 修改原因：分析入口需要从当前 Key 行传入完整 Key 和可读名称，Sheet 内部再计算 key_hash。
@@ -1179,25 +1011,6 @@ export default function Admin() {
     if (!open) setAnalyticsKey(null);
   };
 
-  // ── Key Pipeline 插件管理辅助 ──
-  // 修改原因：Panel 需要按 entryIndex 精确定位插件条目（而非按插件名），以支持同名多实例。
-  // 修改方式：从 formEnabledPlugins 派生条目，带上 paramsSchema/description 等插件元数据。
-  // 目的：让 PluginCard 能展示描述、参数表单，与渠道 Pipeline 完全一致。
-  const enabledPluginNames = useMemo(
-    () => new Set(formEnabledPlugins.map(v => parseEnabledPlugin(v).name).filter(Boolean)),
-    [formEnabledPlugins]
-  );
-
-  const enabledPluginEntries = useMemo(
-    () => formEnabledPlugins.map((value, entryIndex) => {
-      const parsed = parseEnabledPlugin(value);
-      const info = allPlugins.find((plugin: any) => (plugin.plugin_name || plugin.name) === parsed.name);
-      const paramsSchema = Array.isArray(info?.metadata?.params_schema) ? info.metadata.params_schema : [];
-      return { ...parsed, description: info?.description, paramsSchema, paramsHint: info?.metadata?.params_hint, entryIndex, info };
-    }),
-    [formEnabledPlugins, allPlugins]
-  );
-
   const removePluginAt = (entryIndex: number) => {
     setFormEnabledPlugins(prev => prev.filter((_, index) => index !== entryIndex));
   };
@@ -1205,14 +1018,13 @@ export default function Admin() {
   const updatePluginOptsAt = (entryIndex: number, name: string, opts: string) => {
     setFormEnabledPlugins(prev => {
       const next = [...prev];
-      next[entryIndex] = buildEnabledPluginValue(name, opts);
+      next[entryIndex] = buildPluginEntryValue(name, opts);
       return next;
     });
   };
 
   const addPlugin = (pluginName: string) => {
     setFormEnabledPlugins(prev => [...prev, pluginName]);
-    setOpenAddMenu(null);
   };
 
   // ── Quota 编辑器渲染辅助 ──
@@ -1236,7 +1048,7 @@ export default function Admin() {
     });
   };
 
-  const getQuotaWindowText = (status: any) => {
+  const getQuotaWindowText = (status: QuotaStatus) => {
     if (!status) return '';
     if (String(status.period) === 'inf') return '永久额度';
     if (status.window === 'fixed') return '固定窗口';
@@ -1244,7 +1056,7 @@ export default function Admin() {
     return '';
   };
 
-  const getQuotaResetText = (status: any) => {
+  const getQuotaResetText = (status: QuotaStatus) => {
     if (!status || status.window !== 'fixed' || String(status.period) === 'inf') return '';
     const resetAt = formatQuotaResetTime(status.reset_at);
     return resetAt ? `刷新: ${resetAt}` : '刷新: 首次使用后计算';
@@ -1277,56 +1089,32 @@ export default function Admin() {
     }
   };
 
-  const renderQuotaStatusBlock = (
-    status: any,
-    metric: QuotaMetricValue,
-    resetTarget?: { statusKey: string; label: string },
-  ) => {
+  const renderQuotaStatusBlock = (status: QuotaStatus | null | undefined, metric: QuotaMetricValue, statusKey: string, label: string) => {
     if (!status) return null;
-    const resetId = resetTarget ? `${formApi}:${resetTarget.statusKey}` : '';
-    const isResetting = Boolean(resetTarget && resettingQuotaKey === resetId);
-    return (
-      <div className="space-y-1">
-        <div className="flex items-center gap-2 w-full">
-          <div className="h-1.5 flex-1 bg-muted rounded-full overflow-hidden">
-            <div
-              className={`h-full rounded-full transition-all ${(status.limit > 0 && status.remaining / status.limit < 0.1) ? 'bg-red-500' : (status.limit > 0 && status.remaining / status.limit < 0.3) ? 'bg-yellow-500' : 'bg-emerald-500'}`}
-              style={{ width: `${status.limit > 0 ? Math.max(1, (status.remaining / status.limit) * 100) : 100}%` }}
-            />
-          </div>
-          <span className="text-[10px] text-muted-foreground font-mono whitespace-nowrap">
-            {metric === 'cost' ? `$${Number(status.remaining).toFixed(2)}/$${Number(status.limit).toFixed(2)}` : `${fmtQuotaNumber(status.remaining)}/${fmtQuotaNumber(status.limit)}`}
-          </span>
-        </div>
-        <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[10px] text-muted-foreground">
-          {getQuotaWindowText(status) && <span>{getQuotaWindowText(status)}</span>}
-          {getQuotaResetText(status) && <span>{getQuotaResetText(status)}</span>}
-          {resetTarget && (
-            <button
-              type="button"
-              disabled={isResetting}
-              onClick={() => handleResetQuotaStatus(resetTarget.statusKey, resetTarget.label)}
-              className="inline-flex items-center gap-1 rounded border border-border px-1.5 py-0.5 text-[10px] text-muted-foreground hover:border-primary/50 hover:text-primary disabled:opacity-50"
-              title="清零这条运行时额度"
-            >
-              <RefreshCw className={`w-3 h-3 ${isResetting ? 'animate-spin' : ''}`} />
-              重置
-            </button>
-          )}
-        </div>
+    const ratio = status.limit > 0 ? Math.max(0, Math.min(1, status.remaining / status.limit)) : 0;
+    const amount = (value: number) => metric === 'cost' ? `$${Number(value).toFixed(2)}` : fmtQuotaNumber(value);
+    const pending = resettingQuotaKey === `${formApi}:${statusKey}`;
+    return <div className="ke-balance" data-low={ratio <= .2 || undefined}>
+      <div className="ke-between">
+        <span>剩余 <b>{amount(status.remaining)}</b> / {amount(status.limit)}</span>
+        <span>{[getQuotaWindowText(status), getQuotaResetText(status)].filter(Boolean).join(' · ')}</span>
+        <button type="button" className="ke-link" disabled={!!resettingQuotaKey || saving} onClick={() => handleResetQuotaStatus(statusKey, label)}>
+          <RefreshCw className={pending ? 'animate-spin' : ''} />重置
+        </button>
       </div>
-    );
+      <div className="ke-track"><i style={{ width: `${ratio * 100}%` }} /></div>
+    </div>;
   };
 
   const getQuotaRuleStatus = (configKey: string) => {
     const editStates = formApi ? (quotaStates[formApi] || {}) : {};
     const parsed = parseQuotaConfigKey(configKey);
     const exactKey = getQuotaStatusKeyFromConfig(configKey);
-    if ((editStates as any)[exactKey]) return (editStates as any)[exactKey];
+    if (editStates[exactKey]) return editStates[exactKey];
     return Object.entries(editStates).find(([statusKey]) => {
       const status = parseQuotaStatusKey(statusKey);
       return status.scope === parsed.scope && status.metric === parsed.metric && status.qualifier === (parsed.scope === 'ip' ? 'default' : parsed.qualifier);
-    })?.[1] as any;
+    })?.[1];
   };
 
   const getModelLimitStatus = (modelKey: string) => {
@@ -1334,11 +1122,11 @@ export default function Admin() {
     if (!model) return null;
     const editStates = formApi ? (quotaStates[formApi] || {}) : {};
     const exactKey = `model:request:${model}`;
-    if ((editStates as any)[exactKey]) return (editStates as any)[exactKey];
+    if (editStates[exactKey]) return editStates[exactKey];
     return Object.entries(editStates).find(([statusKey]) => {
       const status = parseQuotaStatusKey(statusKey);
       return status.scope === 'model' && status.metric === 'request' && status.qualifier === model;
-    })?.[1] as any;
+    })?.[1];
   };
 
   const quotaMetricCanRepeat = (scope: QuotaScopeValue, metric: QuotaMetricValue) => {
@@ -1396,65 +1184,6 @@ export default function Admin() {
     setFormQuotaRules(prev => prev.filter((_, index) => index !== entryIndex));
   };
 
-  const renderQuotaProgress = (status: any, metric: QuotaMetricValue) => {
-    if (!status) return <span className="hidden sm:block w-28" />;
-    const limit = Number(status.limit || 0);
-    const remaining = Number(status.remaining || 0);
-    const ratio = limit > 0 ? remaining / limit : 1;
-    return (
-      <div className="flex items-center gap-2 min-w-[120px] flex-1 sm:flex-none">
-        <div className="h-1.5 flex-1 bg-muted rounded-full overflow-hidden">
-          <div
-            className={`h-full rounded-full transition-all ${
-              ratio < 0.1 ? 'bg-red-500' : ratio < 0.3 ? 'bg-yellow-500' : 'bg-emerald-500'
-            }`}
-            style={{ width: `${limit > 0 ? Math.max(1, ratio * 100) : 100}%` }}
-          />
-        </div>
-        <span className="text-[10px] text-muted-foreground font-mono whitespace-nowrap">
-          {metric === 'cost' ? `$${remaining.toFixed(2)}/$${limit.toFixed(2)}` : `${fmtQuotaNumber(remaining)}/${fmtQuotaNumber(limit)}`}
-        </span>
-      </div>
-    );
-  };
-
-  const renderQuotaMetricPills = (
-    scope: QuotaScopeValue,
-    selectedMetric: QuotaMetricValue | null,
-    onSelect: (metric: QuotaMetricValue) => void,
-    excludeIndex?: number,
-  ) => {
-    // 修改原因：Scope × Metric 编辑不应再通过 select 下拉隐藏可选项，添加规则时也需要直观看到哪些 metric 已占用。
-    // 修改方式：把当前 scope 可用的 metric 渲染成 pill 按钮组，已存在且不可重复的 metric 禁用并置灰。
-    // 目的：让管理员通过点击完成 metric 选择，符合正交化卡片布局。
-    return (
-      <div className="flex flex-wrap gap-1.5">
-        {QUOTA_METRIC_OPTIONS.filter(option => option.scopes.includes(scope)).map(option => {
-          const disabled = isQuotaMetricTaken(scope, option.value, excludeIndex);
-          const active = selectedMetric === option.value;
-          return (
-            <button
-              key={option.value}
-              type="button"
-              disabled={disabled && !active}
-              onClick={() => onSelect(option.value)}
-              className={`rounded-full border px-2 py-1 text-[10px] font-medium transition-colors ${
-                active
-                  ? 'border-primary bg-primary/10 text-primary'
-                  : disabled
-                    ? 'border-border bg-muted/40 text-muted-foreground/50 cursor-not-allowed'
-                    : 'border-border bg-background text-muted-foreground hover:text-foreground hover:border-primary/50'
-              }`}
-              title={disabled && !active ? '该 Metric 已存在' : option.label}
-            >
-              {option.label}
-            </button>
-          );
-        })}
-      </div>
-    );
-  };
-
   const updateDimensionalRule = (ruleId: string, patch: Partial<DimensionalQuotaRule>) => {
     setFormDimensionalRules(prev => prev.map(rule => rule.id === ruleId ? { ...rule, ...patch } : rule));
   };
@@ -1476,272 +1205,91 @@ export default function Admin() {
     });
   };
 
-  const renderDimensionalRuleCard = () => {
-    const editStates = formApi ? (quotaStates[formApi] || {}) : {};
-    return (
-      <div className="bg-card border border-primary/25 rounded-xl p-4">
-        <div className="flex items-center gap-2 mb-3">
-          <BarChart3 className="w-4 h-4 text-primary" />
-          <span className="text-sm font-semibold text-foreground">维度与度量规则</span>
-          <span className="ml-auto text-[10px] text-muted-foreground">{formDimensionalRules.length} 条规则</span>
+  const renderDimensionalRules = () => <div className="ke-rules">
+    {formDimensionalRules.map((rule, index) => {
+      const statusKey = `rule:${rule.id}`;
+      const status = quotaStates[formApi]?.[statusKey];
+      const metric = rule.measure === 'ip' ? 'unique_ip' : rule.measure;
+      const label = QUOTA_METRIC_LABELS[metric];
+      const scope = rule.group_by.map(dimension => dimension === 'ip' ? 'IP' : '模型').join(' × ') || '整条密钥';
+      const remaining = status?.limit > 0 ? Math.max(0, Math.min(100, status.remaining / status.limit * 100)) : null;
+      return <RuleDetails key={rule.id} initialOpen={!index || !rule.limit}>
+        <summary>
+          <ChevronRight /><strong>{rule.label || label}</strong>
+          <span>{scope}{rule.label ? ` · ${label}` : ''}</span>
+          <code>{rule.limit || '待设置'}</code>
+          {remaining !== null && <span className="ke-left" data-low={remaining <= 20 || undefined}>剩余 {remaining > 0 && remaining < 1 ? '<1' : Math.round(remaining)}%</span>}
+        </summary>
+        <div className="ke-rule-body">
+          <div className="ke-between">
+            <div className="ke-choice" role="group" aria-label="分组维度">
+              <button aria-pressed={!rule.group_by.length} onClick={() => updateDimensionalRule(rule.id, { group_by: [] })}>整条密钥</button>
+              {DIMENSION_OPTIONS.map(option => <button key={option.value} aria-pressed={rule.group_by.includes(option.value)}
+                disabled={rule.measure === 'ip' && option.value === 'ip'} onClick={() => toggleRuleDimension(rule, option.value)}>{option.label}</button>)}
+            </div>
+            <PlaneSelect label="统计指标" value={rule.measure} options={DIMENSIONAL_MEASURE_OPTIONS}
+              onChange={value => selectRuleMeasure(rule, value as DimensionalMeasureValue)} />
+            <button className="ke-remove" aria-label="删除规则" onClick={() => setFormDimensionalRules(prev => prev.filter(item => item.id !== rule.id))}><Trash2 /></button>
+          </div>
+          <div className="ke-grid">
+            <label>规则名称<input value={rule.label || ''} placeholder="可选" onChange={e => updateDimensionalRule(rule.id, { label: e.target.value })} /></label>
+            <label>限额<input className="ke-mono" value={rule.limit} placeholder="20/min 或 1M/day:fixed" onChange={e => updateDimensionalRule(rule.id, { limit: e.target.value })} /></label>
+            <label>模型过滤<input value={rule.where.model || ''} placeholder="全部模型" onChange={e => updateDimensionalRule(rule.id, { where: { ...rule.where, model: e.target.value } })} /></label>
+            <label>IP 过滤<input value={rule.where.ip || ''} placeholder="IP 或 CIDR，可选" onChange={e => updateDimensionalRule(rule.id, { where: { ...rule.where, ip: e.target.value } })} /></label>
+          </div>
+          <p className="ke-note">{scope === '整条密钥' ? '按密钥统一' : `按 ${scope} 分别`}{rule.aggregate === 'count_distinct' ? '去重计数' : rule.aggregate === 'count' ? '计数' : '累计'}。</p>
+          {renderQuotaStatusBlock(status, metric, statusKey, rule.label || label)}
         </div>
-        <div className="space-y-3">
-          {formDimensionalRules.length === 0 ? (
-            <p className="text-xs text-muted-foreground">暂无新规则。可以按 IP、模型或 IP × 模型分别建立额度。</p>
-          ) : formDimensionalRules.map(rule => {
-            const statusKey = `rule:${rule.id}`;
-            const status = (editStates as any)[statusKey];
-            const metric = rule.measure === 'ip' ? 'unique_ip' : rule.measure as QuotaMetricValue;
-            const measureLabel = DIMENSIONAL_MEASURE_OPTIONS.find(option => option.value === rule.measure)?.label || rule.measure;
-            return (
-              <div key={rule.id} className="rounded-lg border border-border bg-muted/20 p-3 space-y-3">
-                <div className="flex items-start justify-between gap-2">
-                  <div>
-                    <div className="text-[10px] text-muted-foreground mb-1.5">分组维度</div>
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <button
-                        type="button"
-                        onClick={() => updateDimensionalRule(rule.id, { group_by: [] })}
-                        className={`rounded-full border px-2 py-1 text-[10px] ${rule.group_by.length === 0 ? 'border-primary bg-primary/10 text-primary' : 'border-border text-muted-foreground'}`}
-                      >
-                        整个 Key
-                      </button>
-                      {DIMENSION_OPTIONS.map(option => {
-                        const active = rule.group_by.includes(option.value);
-                        const disabled = rule.measure === 'ip' && option.value === 'ip';
-                        return (
-                          <button
-                            key={option.value}
-                            type="button"
-                            disabled={disabled}
-                            onClick={() => toggleRuleDimension(rule, option.value)}
-                            className={`rounded-full border px-2 py-1 text-[10px] ${active ? 'border-primary bg-primary/10 text-primary' : disabled ? 'border-border text-muted-foreground/40' : 'border-border text-muted-foreground hover:border-primary/50'}`}
-                            title={disabled ? '不同 IP 数不能同时按 IP 分组' : option.label}
-                          >
-                            {option.label}
-                          </button>
-                        );
-                      })}
-                      {rule.group_by.length > 1 && <span className="text-[10px] text-primary">{rule.group_by.join(' × ')}</span>}
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => setFormDimensionalRules(prev => prev.filter(item => item.id !== rule.id))}
-                    className="text-muted-foreground hover:text-destructive"
-                    title="删除规则"
-                  >
-                    <X className="w-3.5 h-3.5" />
-                  </button>
-                </div>
+      </RuleDetails>;
+    })}
+    <button className="ke-link" onClick={() => setFormDimensionalRules(prev => [...prev, createDimensionalQuotaRule()])}><Plus />添加规则</button>
+  </div>;
 
-                <div>
-                  <div className="text-[10px] text-muted-foreground mb-1.5">度量</div>
-                  <div className="flex flex-wrap gap-1.5">
-                    {DIMENSIONAL_MEASURE_OPTIONS.map(option => (
-                      <button
-                        key={option.value}
-                        type="button"
-                        onClick={() => selectRuleMeasure(rule, option.value)}
-                        className={`rounded-full border px-2 py-1 text-[10px] ${rule.measure === option.value ? 'border-primary bg-primary/10 text-primary' : 'border-border text-muted-foreground hover:border-primary/50'}`}
-                      >
-                        {option.label}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                  <input
-                    value={rule.where.model || ''}
-                    onChange={event => updateDimensionalRule(rule.id, { where: { ...rule.where, model: event.target.value } })}
-                    placeholder="模型过滤，可选，如 gpt-5.6*"
-                    className="bg-background border border-border px-2 py-1.5 rounded-lg text-xs font-mono text-foreground"
-                  />
-                  <input
-                    value={rule.where.ip || ''}
-                    onChange={event => updateDimensionalRule(rule.id, { where: { ...rule.where, ip: event.target.value } })}
-                    placeholder="IP/CIDR 过滤，可选"
-                    className="bg-background border border-border px-2 py-1.5 rounded-lg text-xs font-mono text-foreground"
-                  />
-                  <input
-                    value={rule.label || ''}
-                    onChange={event => updateDimensionalRule(rule.id, { label: event.target.value })}
-                    placeholder="规则名称，可选"
-                    className="bg-background border border-border px-2 py-1.5 rounded-lg text-xs text-foreground"
-                  />
-                  <input
-                    value={rule.limit}
-                    onChange={event => updateDimensionalRule(rule.id, { limit: event.target.value })}
-                    placeholder="例如 20/min 或 1M/day:fixed"
-                    className="bg-background border border-border px-2 py-1.5 rounded-lg text-xs font-mono text-foreground"
-                  />
-                </div>
-                <div className="text-[10px] text-muted-foreground">
-                  聚合方式: <code className="bg-muted px-1 rounded">{rule.aggregate}</code>
-                  {' · '}当前分桶: {rule.group_by.length ? rule.group_by.join(' × ') : 'Key'}
-                </div>
-                {renderQuotaStatusBlock(status, metric, { statusKey, label: rule.label || measureLabel })}
-              </div>
-            );
-          })}
-        </div>
-        <button
-          type="button"
-          onClick={() => setFormDimensionalRules(prev => [...prev, createDimensionalQuotaRule()])}
-          className="mt-3 text-xs text-primary hover:text-primary/80 flex items-center gap-1"
-        >
-          <Plus className="w-3 h-3" /> 添加维度规则
-        </button>
-      </div>
-    );
-  };
-
-  const renderQuotaRuleCard = (scope: QuotaScopeValue, title: string, icon: ReactNode) => {
-    const scopedRules = formQuotaRules
-      .map((rule, entryIndex) => ({ rule, entryIndex, parsed: parseQuotaConfigKey(rule.key) }))
+  const renderLegacyRules = (scope: QuotaScopeValue, title: string) => {
+    const options = QUOTA_METRIC_OPTIONS.filter(option => option.scopes.includes(scope));
+    const metricOptions = (index?: number) => options.map(({ value, label }) => {
+      const disabled = isQuotaMetricTaken(scope, value, index);
+      return { value, label, disabled, detail: disabled ? '已添加' : undefined };
+    });
+    const rules = formQuotaRules.map((rule, index) => ({ rule, index, parsed: parseQuotaConfigKey(rule.key) }))
       .filter(item => item.parsed.scope === scope);
-
-    return (
-      <div className="bg-card border border-border rounded-xl p-4">
-        <div className="flex items-center gap-2 mb-3">
-          <span className="text-muted-foreground">{icon}</span>
-          <span className="text-sm font-semibold text-foreground">{title}</span>
-          <span className="ml-auto text-[10px] text-muted-foreground">{scopedRules.length} 条规则</span>
-        </div>
-        <div className="space-y-2">
-          {scopedRules.length === 0 ? (
-            <p className="text-xs text-muted-foreground italic">暂无规则</p>
-          ) : scopedRules.map(({ rule, entryIndex, parsed }) => {
-            const status = getQuotaRuleStatus(rule.key);
-            const statusKey = getQuotaStatusKeyFromConfig(rule.key);
-            const metricLabel = QUOTA_METRIC_LABELS[parsed.metric] || parsed.metric;
-            return (
-              <div key={entryIndex} className="rounded-lg border border-border bg-muted/20 p-2 space-y-1.5">
-                <div className="grid grid-cols-2 gap-2 items-center">
-                  <div className="flex flex-wrap gap-1 min-w-0">
-                    {renderQuotaMetricPills(
-                      scope,
-                      parsed.metric,
-                      (metric) => updateQuotaRuleKeyAt(entryIndex, scope, metric, scope === 'key' && metric === 'cost' ? parsed.qualifier : 'default'),
-                      entryIndex,
-                    )}
-                    {scope === 'key' && parsed.metric === 'cost' && (
-                      <input
-                        value={parsed.qualifier === 'default' ? '' : parsed.qualifier}
-                        onChange={event => updateQuotaRuleKeyAt(entryIndex, scope, parsed.metric, event.target.value || 'default')}
-                        placeholder="标签"
-                        className="w-14 bg-background border border-border px-1.5 py-0.5 rounded text-[10px] text-foreground"
-                      />
-                    )}
-                  </div>
-                  <div className="flex items-center gap-2">
-                    <input
-                      value={rule.value}
-                      onChange={event => updateQuotaRuleValueAt(entryIndex, event.target.value)}
-                      placeholder="100/5h:fixed"
-                      className="flex-1 min-w-0 bg-background border border-border px-2 py-1 rounded text-xs font-mono text-foreground"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => removeQuotaRuleAt(entryIndex)}
-                      className="text-muted-foreground hover:text-destructive transition-colors flex-shrink-0"
-                      title="删除规则"
-                    >
-                      <X className="w-3.5 h-3.5" />
-                    </button>
-                  </div>
-                </div>
-                {renderQuotaStatusBlock(status, parsed.metric, { statusKey, label: `${title} ${metricLabel}` })}
-              </div>
-            );
-          })}
-        </div>
-        <div className="mt-3 border-t border-border pt-3">
-          <div className="mb-1 text-[10px] text-muted-foreground">+ 添加 {title} 规则</div>
-          {renderQuotaMetricPills(scope, null, (metric) => addQuotaRule(scope, metric))}
-        </div>
+    return <div className="ke-legacy">
+      <div className="ke-between"><strong>{title}</strong>
+        <PlaneSelect compact action="添加指标" label={`添加${title}`} value="" options={metricOptions()}
+          onChange={value => addQuotaRule(scope, value as QuotaMetricValue)} />
       </div>
-    );
+      {rules.map(({ rule, index, parsed }) => <div key={index}>
+        <div className="ke-between">
+          <PlaneSelect label={`${title}指标`} value={parsed.metric} options={metricOptions(index)} onChange={value => {
+            const metric = value as QuotaMetricValue;
+            updateQuotaRuleKeyAt(index, scope, metric, scope === 'key' && metric === 'cost' ? nextCostQualifier() : 'default');
+          }} />
+          {scope === 'key' && parsed.metric === 'cost' && <input aria-label="金额标签" placeholder="标签" value={parsed.qualifier === 'default' ? '' : parsed.qualifier}
+            onChange={e => updateQuotaRuleKeyAt(index, scope, parsed.metric, e.target.value || 'default')} />}
+          <input className="ke-mono" aria-label={`${title}限额`} value={rule.value} placeholder="100/5h:fixed" onChange={e => updateQuotaRuleValueAt(index, e.target.value)} />
+          <button className="ke-remove" aria-label="删除兼容规则" onClick={() => removeQuotaRuleAt(index)}><X /></button>
+        </div>
+        {renderQuotaStatusBlock(getQuotaRuleStatus(rule.key), parsed.metric, getQuotaStatusKeyFromConfig(rule.key), `${title} ${QUOTA_METRIC_LABELS[parsed.metric]}`)}
+      </div>)}
+    </div>;
   };
 
-  const renderModelLimitCard = () => {
-    // 修改原因：模型限速本质是 model scope 的 request metric，继续独立 section 会割裂统一 quota 编辑体验。
-    // 修改方式：把 formModelLimits 渲染为 Quota section 的第三张卡片，但保留原有 key/value 数据结构和保存逻辑。
-    // 目的：让三个 scope 分组在同一处完成配置，不改变后端读取 preferences.quota 的方式。
-    return (
-      <div className="bg-card border border-border rounded-xl p-4">
-        <div className="flex items-center gap-2 mb-3">
-          <Zap className="w-4 h-4 text-muted-foreground" />
-          <span className="text-sm font-semibold text-foreground">模型限速</span>
-          <span className="ml-auto text-[10px] text-muted-foreground">{formModelLimits.length} 条规则</span>
+  const renderModelLimits = () => <div className="ke-legacy">
+    <div className="ke-between"><strong>模型限速</strong><button className="ke-link" onClick={() => setFormModelLimits([...formModelLimits, { key: '', value: '' }])}><Plus />添加模型</button></div>
+    {formModelLimits.map((rule, index) => {
+      const update = (patch: Partial<typeof rule>) => setFormModelLimits(prev => prev.map((item, i) => i === index ? { ...item, ...patch } : item));
+      return <div key={index}>
+        <div className="ke-between">
+          <input aria-label="限速模型" value={rule.key} onChange={e => update({ key: e.target.value })} placeholder="模型名" />
+          <input className="ke-mono" aria-label="模型限额" value={rule.value} onChange={e => update({ value: e.target.value })} placeholder="10/5h:fixed" />
+          <button className="ke-remove" aria-label="删除模型限速" onClick={() => setFormModelLimits(formModelLimits.filter((_, i) => i !== index))}><X /></button>
         </div>
-        <div className="space-y-2">
-          {formModelLimits.length === 0 ? (
-            <p className="text-xs text-muted-foreground italic">暂无规则</p>
-          ) : formModelLimits.map((rule, index) => {
-            const status = getModelLimitStatus(rule.key);
-            const modelKey = rule.key.trim();
-            const statusKey = modelKey ? `model:request:${modelKey}` : '';
-            return (
-              <div key={index} className="rounded-lg border border-border bg-muted/20 p-2 space-y-2">
-                <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
-                  <input
-                    value={rule.key}
-                    onChange={event => {
-                      const next = [...formModelLimits];
-                      next[index] = { ...next[index], key: event.target.value };
-                      setFormModelLimits(next);
-                    }}
-                    placeholder="模型名，如 claude-opus-4"
-                    className="flex-1 bg-background border border-border px-2 py-1.5 rounded-lg text-xs font-mono text-foreground"
-                  />
-                  <input
-                    value={rule.value}
-                    onChange={event => {
-                      const next = [...formModelLimits];
-                      next[index] = { ...next[index], value: event.target.value };
-                      setFormModelLimits(next);
-                    }}
-                    placeholder="10/5h:fixed"
-                    className="w-full sm:w-36 bg-background border border-border px-2 py-1.5 rounded-lg text-xs font-mono text-foreground"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => setFormModelLimits(formModelLimits.filter((_, i) => i !== index))}
-                    className="self-end sm:self-auto text-muted-foreground hover:text-destructive transition-colors"
-                    title="删除模型限速"
-                  >
-                    <X className="w-3.5 h-3.5" />
-                  </button>
-                </div>
-                {statusKey && renderQuotaStatusBlock(status, 'request', { statusKey, label: `模型限速 ${modelKey}` })}
-              </div>
-            );
-          })}
-        </div>
-        <button
-          type="button"
-          onClick={() => setFormModelLimits([...formModelLimits, { key: '', value: '' }])}
-          className="mt-3 text-xs text-primary hover:text-primary/80 flex items-center gap-1"
-        >
-          <Plus className="w-3 h-3" /> 添加模型
-        </button>
-      </div>
-    );
-  };
+        {rule.key.trim() && renderQuotaStatusBlock(getModelLimitStatus(rule.key), 'request', `model:request:${rule.key.trim()}`, `模型限速 ${rule.key.trim()}`)}
+      </div>;
+    })}
+  </div>;
 
-  const toggleCollapsed = (id: string) => setCollapsedKeys(previous => {
-    const next = new Set(previous);
-    if (next.has(id)) next.delete(id); else next.add(id);
-    return next;
-  });
-  const renderTreeToggle = (key: ApiKeyData, hasChildren: boolean) => hasChildren && key.id ? (
-    <button type="button" onClick={() => toggleCollapsed(key.id!)} aria-expanded={!collapsedKeys.has(key.id)} aria-label={`${collapsedKeys.has(key.id) ? '展开' : '折叠'}下级 Key`} className="mr-2 px-1 text-primary">
-      {collapsedKeys.has(key.id) ? '+' : '−'}
-    </button>
-  ) : null;
-  const parentOptions = keys.filter(key => {
+  const parentOptions = keys.filter((key): key is ApiKeyData & { id: string } => {
     if (!key.id) return false;
     const editingId = editingIndex !== null ? keys[editingIndex]?.id : undefined;
     let current: ApiKeyData | undefined = key;
@@ -1770,7 +1318,7 @@ export default function Admin() {
       setFormQuotaRules(split.rules); setFormModelLimits(split.models);
     } else if (field === 'preferences.quota_rules') setFormDimensionalRules(normalizeDimensionalQuotaRules(value));
     else if (field === 'preferences.enabled_plugins') {
-      setFormEnabledPlugins(value ?? []); setShowPluginSheet(false); setActiveKeyNode(null);
+      setFormEnabledPlugins(value ?? []); setShowPluginSheet(false);
     } else if (field === 'preferences.excluded_channels' || field === 'preferences.excluded_models') {
       const items = Array.isArray(value) ? value : typeof value === 'string' ? value.split(',').map(item => item.trim()).filter(Boolean) : [];
       if (field === 'preferences.excluded_channels') setFormExcludedChannels(items); else setFormExcludedModels(items);
@@ -1783,7 +1331,7 @@ export default function Admin() {
   const restoreInheritance = (field: string) => {
     setOverrideFields(previous => { const next = new Set(previous); next.delete(field); return next; });
     setOverrideDrafts(previous => { const next = { ...previous }; delete next[field]; return next; });
-    if (field === 'preferences.enabled_plugins') { setShowPluginSheet(false); setActiveKeyNode(null); }
+    if (field === 'preferences.enabled_plugins') { setShowPluginSheet(false); }
   };
   const changeParent = (nextParent: string) => {
     // Detaching makes the currently inherited values explicit, not stale form defaults.
@@ -1793,7 +1341,7 @@ export default function Admin() {
       }
     }
     setFormParentId(nextParent);
-    setShowPluginSheet(false); setActiveKeyNode(null);
+    setShowPluginSheet(false);
   };
   const inheritedField = (field: string, label: string, children: ReactNode) => <InheritedKeyField
     label={label} inherited={isInherited(field)} hasParent={Boolean(formParentId)} parentName={parentEffective?.name || '未命名 Key'}
@@ -1801,764 +1349,101 @@ export default function Admin() {
   >{children}</InheritedKeyField>;
 
   return (
-    <div className="space-y-6 animate-in fade-in duration-500 font-sans">
-      {/* Header */}
-      <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
-        <div>
-          <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-foreground">API 密钥管理</h1>
-          <p className="text-muted-foreground mt-1 text-sm sm:text-base">管理调用 Zoaholic 网关的下游 API Key、额度与权限</p>
-        </div>
-        <div className="flex gap-2 w-full sm:w-auto">
-          <button onClick={fetchData} className="p-2 text-muted-foreground hover:text-foreground bg-card border border-border rounded-lg flex-shrink-0">
-            <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
-          </button>
-          <button
-            onClick={handleClearAllKeys}
-            disabled={keys.length === 0}
-            className="px-3 py-2 text-sm font-medium bg-red-500/10 border border-red-500/30 text-red-600 dark:text-red-400 hover:bg-red-500/20 rounded-lg flex items-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed flex-1 sm:flex-none justify-center"
-            title="一键清空全部 API Keys"
-          >
-            <Trash2 className="w-4 h-4" /> <span className="hidden sm:inline">清空全部</span><span className="sm:hidden">清空</span>
-          </button>
-          <button onClick={() => openSheet()} className="bg-primary hover:bg-primary/90 text-primary-foreground px-4 py-2 rounded-lg flex items-center gap-2 font-medium flex-1 sm:flex-none justify-center">
-            <Plus className="w-4 h-4" /> <span className="hidden sm:inline">新增 API Key</span><span className="sm:hidden">新增</span>
-          </button>
-        </div>
-      </div>
-
-      {/* Table */}
-      {/* Mobile Card List */}
-      <div className="md:hidden space-y-4">
-        {loading && keys.length === 0 ? (
-          <div className="p-8 text-center text-muted-foreground">加载密钥数据...</div>
-        ) : keys.length === 0 ? (
-          <div className="p-12 text-center text-muted-foreground">
-            <Key className="w-12 h-12 mb-3 opacity-50 mx-auto" />
-            <h3 className="text-lg font-medium text-foreground">暂无 API 密钥</h3>
-            <p className="text-sm mt-1 mb-4">创建您的第一个密钥以允许客户端接入</p>
-            <button onClick={() => openSheet()} className="text-primary hover:underline text-sm font-medium">+ 新增 API Key</button>
-          </div>
-        ) : (
-          treeRows.map(({ key: keyObj, index: idx, depth, hasChildren }) => {
-            const status = getStatusInfo(keyObj.api);
-            const quota = getQuotaInfo(keyObj.api);
-            const name = keyObj.name || keyObj.preferences?.name || '未命名密钥';
-            const groups = keyObj.groups || (keyObj.group ? [keyObj.group] : ['default']);
-            return (
-              <div key={keyObj.id || idx} style={{ marginLeft: Math.min(depth, 6) * 12 }} className="bg-card border border-border rounded-xl p-4">
-                <div className="flex items-start justify-between mb-2">
-                  <div className="min-w-0 flex-1">
-                    <div className="font-medium text-foreground truncate">{renderTreeToggle(keyObj, hasChildren)}{name}</div>
-                    {keyObj.parent_id && <div className="text-xs text-muted-foreground">上级：{keys.find(key => key.id === keyObj.parent_id)?.name || '未命名'} · 受上级权限及额度限制</div>}
-                    <div className="text-xs text-muted-foreground font-mono mt-1 flex items-center gap-1.5">
-                      <Key className="w-3 h-3 flex-shrink-0" />
-                      {keyObj.api.slice(0, 7)}...{keyObj.api.slice(-4)}
-                      <button onClick={() => copyToClipboard(keyObj.api)} className="text-muted-foreground/60 hover:text-foreground"><Copy className="w-3 h-3" /></button>
-                    </div>
-                  </div>
-                  {keyObj.enabled === false ? (
-                    <span className="inline-flex items-center gap-1.5 px-2 py-1 rounded-full text-xs font-medium flex-shrink-0 bg-red-500/10 text-red-600 dark:text-red-500 border border-red-500/20"><PowerOff className="w-3.5 h-3.5" /> 已禁用</span>
-                  ) : (
-                    <span className={`inline-flex items-center gap-1.5 px-2 py-1 rounded-full text-xs font-medium flex-shrink-0 ${status.cls}`}>{status.icon} {status.label}</span>
-                  )}
-                </div>
-                <div className="flex flex-wrap items-center gap-2 mb-3 text-xs">
-                  <span className={`px-2 py-0.5 rounded font-medium ${keyObj.role === 'admin' ? 'bg-purple-500/10 text-purple-600 dark:text-purple-400' : 'bg-muted text-muted-foreground'}`}>{keyObj.role || 'user'}</span>
-                  {groups.map(g => (<span key={g} className="flex items-center gap-1 bg-muted text-foreground px-1.5 py-0.5 rounded"><Folder className="w-3 h-3" />{g}</span>))}
-                  {quota.percent !== undefined && <QuotaArcs quotaInner={quota.percent} />}
-                  <span className="text-muted-foreground">{quota.text}</span>
-                </div>
-                <div className="flex items-center justify-end gap-1 pt-3 border-t border-border">
-                  <button onClick={() => openCreditsDialog(keyObj.api)} className="p-1.5 text-emerald-600 dark:text-emerald-500 hover:bg-emerald-500/10 rounded-md" title="充值"><Wallet className="w-4 h-4" /></button>
-                  <button onClick={() => openKeyAnalytics(keyObj)} className="p-1.5 text-primary hover:bg-primary/10 rounded-md" title="用量分析"><BarChart3 className="w-4 h-4" /></button>
-                  <button onClick={() => setBranchUsageKey(keyObj)} className="p-1.5 text-muted-foreground hover:bg-muted rounded-md" title="直接与下级用量汇总"><BarChart3 className="w-4 h-4" /></button>
-                  <button onClick={() => openSheet(null, null, keyObj.id)} disabled={!keyObj.id} className="p-1.5 text-primary hover:bg-muted rounded-md" title="创建子 Key"><Plus className="w-4 h-4" /></button>
-                  <button onClick={() => openSheet(null, keyObj)} className="p-1.5 text-muted-foreground hover:text-foreground hover:bg-muted rounded-md" title="复制"><Copy className="w-4 h-4" /></button>
-                  <button onClick={() => handleToggleEnabled(idx)} className={`p-1.5 rounded-md ${keyObj.enabled === false ? 'text-emerald-600 dark:text-emerald-500 hover:bg-emerald-500/10' : 'text-amber-600 dark:text-amber-500 hover:bg-amber-500/10'}`} title={keyObj.enabled === false ? '启用' : '禁用'}>{keyObj.enabled === false ? <Power className="w-4 h-4" /> : <PowerOff className="w-4 h-4" />}</button>
-                  <button onClick={() => openSheet(idx)} className="p-1.5 text-muted-foreground hover:text-foreground hover:bg-muted rounded-md" title="编辑"><Edit className="w-4 h-4" /></button>
-                  <button onClick={() => handleDelete(idx)} className="p-1.5 text-red-600 dark:text-red-500 hover:bg-red-500/10 rounded-md" title="删除"><Trash2 className="w-4 h-4" /></button>
-                </div>
-              </div>
-            );
-          })
-        )}
-      </div>
-
-      {/* Desktop Table */}
-      <div className="hidden md:block bg-card border border-border rounded-xl overflow-hidden">
-        {loading && keys.length === 0 ? (
-          <div className="p-12 flex flex-col items-center justify-center text-muted-foreground">
-            <RefreshCw className="w-8 h-8 animate-spin mb-3" />
-            <p>加载密钥数据...</p>
-          </div>
-        ) : keys.length === 0 ? (
-          <div className="p-16 flex flex-col items-center justify-center text-muted-foreground">
-            <Key className="w-12 h-12 mb-3 opacity-50" />
-            <h3 className="text-lg font-medium text-foreground">暂无 API 密钥</h3>
-            <p className="text-sm mt-1 mb-4">创建您的第一个密钥以允许客户端接入</p>
-            <button onClick={() => openSheet()} className="text-primary hover:underline text-sm font-medium">+ 新增 API Key</button>
-          </div>
-        ) : (
-          <table className="w-full text-left border-collapse">
-            <thead className="bg-muted border-b border-border text-muted-foreground text-sm font-medium">
-              <tr>
-                <th className="px-6 py-4">名称 / Key</th>
-                <th className="px-6 py-4">角色</th>
-                <th className="px-6 py-4 text-center">配额状态</th>
-                <th className="px-6 py-4">模型规则</th>
-                <th className="px-6 py-4 text-center">状态</th>
-                <th className="px-6 py-4 text-right">操作</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-border text-sm">
-              {treeRows.map(({ key: keyObj, index: idx, depth, hasChildren }) => {
-                const status = getStatusInfo(keyObj.api);
-                const quota = getQuotaInfo(keyObj.api);
-                const state = keyStates[keyObj.api];
-                const name = keyObj.name || keyObj.preferences?.name || '未命名密钥';
-                const groups = keyObj.groups || (keyObj.group ? [keyObj.group] : ['default']);
-                const models = keyObj.model || [];
-                const modelText = models.length === 0 ? '默认: all' :
-                  (models.length === 1 && models[0] === 'all') ? '全部模型 (all)' :
-                    models.length > 3 ? `${models.slice(0, 3).join(', ')} 等 ${models.length} 条` : models.join(', ');
-
-                return (
-                  <tr key={idx} className="hover:bg-muted/50 transition-colors group">
-                    <td className="px-6 py-4" style={{ paddingLeft: 24 + Math.min(depth, 10) * 16 }}>
-                      <div className="font-medium text-foreground">{renderTreeToggle(keyObj, hasChildren)}{name}</div>
-                      {keyObj.parent_id && <div className="text-xs text-muted-foreground">上级：{keys.find(key => key.id === keyObj.parent_id)?.name || '未命名'} · 受上级权限及额度限制</div>}
-                      <div className="text-xs text-muted-foreground font-mono mt-1 flex items-center gap-1.5">
-                        <Key className="w-3 h-3" />
-                        {keyObj.api.slice(0, 7)}...{keyObj.api.slice(-4)}
-                        <button onClick={() => copyToClipboard(keyObj.api)} className="text-muted-foreground/60 hover:text-foreground">
-                          <Copy className="w-3 h-3" />
-                        </button>
-                      </div>
-                      {state?.created_at && (
-                        <div className="text-xs text-muted-foreground/60 mt-1">创建: {state.created_at}</div>
-                      )}
-                      {keyObj.preferences?.rate_limit && (
-                        <div className="text-[10px] text-muted-foreground/50 mt-0.5">限流: {typeof keyObj.preferences.rate_limit === 'object'
-                          ? `${(keyObj.preferences.rate_limit as any).default || '无全局'} + ${Object.keys(keyObj.preferences.rate_limit).filter(k => k !== 'default').length} 条模型规则`
-                          : keyObj.preferences.rate_limit}</div>
-                      )}
-                    </td>
-                    <td className="px-6 py-4">
-                      <span className={`px-2 py-1 rounded text-xs font-medium ${keyObj.role === 'admin' ? 'bg-purple-500/10 text-purple-600 dark:text-purple-400 border border-purple-500/20' : 'bg-muted text-muted-foreground'}`}>
-                        {keyObj.role || 'user'}
-                      </span>
-                    </td>
-                    <td className="px-6 py-4 text-center">
-                      {/* 修改原因：quota_states 已按 scope 输出，桌面列表需要展示 Key 级、Per-IP 等分组，而不是只显示扁平维度名。 */}
-                      {/* 修改方式：主行展示最低剩余额度摘要，明细按 scope 分组显示前两个分组和每组前两个 metric。 */}
-                      {/* 目的：保持表格紧凑，同时让管理员能区分 Key 级配额和 Per-IP 配额。 */}
-                      <div className="flex items-center justify-center gap-2 max-w-[200px]">
-                        {quota.percent !== undefined && (
-                          <QuotaArcs quotaInner={quota.percent} />
-                        )}
-                        <div className="min-w-0 flex-1">
-                          <div className="text-foreground font-mono text-sm truncate">{quota.text}</div>
-                          {quota.groups.length > 0 && (
-                            <div className="text-[10px] text-muted-foreground mt-0.5 space-y-0.5 text-left">
-                              {quota.groups.slice(0, 2).map((group) => (
-                                <div key={group.label} className="truncate">
-                                  <span className="text-foreground/70">{group.label}</span>: {group.items.slice(0, 2).map(item => `${item.label} ${Math.round(item.current)}/${Math.round(item.limit)}`).join(' · ')}
-                                </div>
-                              ))}
-                              {quota.groups.length > 2 && <div>+{quota.groups.length - 2} 组更多</div>}
-                            </div>
-                          )}
-                        </div>
-                      </div>
-                    </td>
-                    <td className="px-6 py-4 max-w-[200px]">
-                      <div className="text-xs text-muted-foreground truncate mb-1" title={models.join(', ')}>{modelText}</div>
-                      <div className="flex flex-wrap gap-1">
-                        {groups.map(g => (
-                          <span key={g} className="flex items-center gap-1 text-[11px] bg-muted text-foreground px-1.5 py-0.5 rounded">
-                            <Folder className="w-3 h-3" />{g}
-                          </span>
-                        ))}
-                      </div>
-                    </td>
-                    <td className="px-6 py-4 text-center">
-                      {/* 配置级禁用优先于余额/配额运行状态展示 */}
-                      {keyObj.enabled === false ? (
-                        <span className="inline-flex items-center gap-1.5 px-2 py-1 rounded-full text-xs font-medium bg-red-500/10 text-red-600 dark:text-red-500 border border-red-500/20">
-                          <PowerOff className="w-3.5 h-3.5" /> 已禁用
-                        </span>
-                      ) : (
-                        <span className={`inline-flex items-center gap-1.5 px-2 py-1 rounded-full text-xs font-medium ${status.cls}`}>
-                          {status.icon} {status.label}
-                        </span>
-                      )}
-                    </td>
-                    <td className="px-6 py-4 text-right">
-                      <div className="flex items-center justify-end gap-1 opacity-0 group-hover:opacity-100 transition-opacity">
-                        <button onClick={() => openCreditsDialog(keyObj.api)} className="p-1.5 text-emerald-600 dark:text-emerald-500 hover:bg-emerald-500/10 rounded-md" title="充值额度">
-                          <Wallet className="w-4 h-4" />
-                        </button>
-                        <button onClick={() => setBranchUsageKey(keyObj)} className="p-1.5 text-muted-foreground hover:bg-muted rounded-md" title="直接与下级用量汇总"><BarChart3 className="w-4 h-4" /></button>
-                        <button onClick={() => openKeyAnalytics(keyObj)} className="p-1.5 text-primary hover:bg-primary/10 rounded-md" title="用量分析">
-                          <BarChart3 className="w-4 h-4" />
-                        </button>
-                        <button onClick={() => openSheet(null, null, keyObj.id)} disabled={!keyObj.id} className="p-1.5 text-primary hover:bg-muted rounded-md" title="创建子 Key"><Plus className="w-4 h-4" /></button>
-                        <button onClick={() => openSheet(null, keyObj)} className="p-1.5 text-muted-foreground hover:text-foreground hover:bg-muted rounded-md" title="复制配置">
-                          <Copy className="w-4 h-4" />
-                        </button>
-                        <button onClick={() => handleToggleEnabled(idx)} className={`p-1.5 rounded-md ${keyObj.enabled === false ? 'text-emerald-600 dark:text-emerald-500 hover:bg-emerald-500/10' : 'text-amber-600 dark:text-amber-500 hover:bg-amber-500/10'}`} title={keyObj.enabled === false ? '启用' : '禁用'}>
-                          {keyObj.enabled === false ? <Power className="w-4 h-4" /> : <PowerOff className="w-4 h-4" />}
-                        </button>
-                        <button onClick={() => openSheet(idx)} className="p-1.5 text-muted-foreground hover:text-foreground hover:bg-muted rounded-md" title="编辑">
-                          <Edit className="w-4 h-4" />
-                        </button>
-                        <button onClick={() => handleDelete(idx)} className="p-1.5 text-red-600 dark:text-red-500 hover:bg-red-500/10 rounded-md" title="删除">
-                          <Trash2 className="w-4 h-4" />
-                        </button>
-                      </div>
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        )}
-      </div>
+    <div>
+      <KeyList keys={keys} states={keyStates} configUnavailable={configUnavailable} stateUnavailable={stateUnavailable}
+        effective={effectiveKeys} quota={getQuotaInfo} loading={loading}
+        reload={fetchData} edit={openSheet} toggle={handleToggleEnabled} remove={handleDelete} clear={handleClearAllKeys}
+        credit={openCreditsDialog} usage={openKeyAnalytics} branch={setBranchUsageKey} />
 
       {/* ========== Edit Side Sheet ========== */}
       <Dialog.Root open={isSheetOpen} onOpenChange={handleEditSheetOpenChange}>
         <Dialog.Portal>
-          <Dialog.Overlay className="fixed inset-0 bg-black/60 z-40" />
-          <Dialog.Content className="fixed right-0 top-0 h-full w-full sm:w-[560px] bg-background border-l border-border shadow-2xl z-50 flex flex-col animate-in slide-in-from-right duration-300">
-            <div className="p-5 border-b border-border flex justify-between items-center bg-muted/30">
-              <Dialog.Title className="text-lg font-bold text-foreground flex items-center gap-2">
-                <Key className="w-5 h-5 text-primary" />
-                {editingIndex !== null ? '编辑 API Key' : '新增 API Key'}
-              </Dialog.Title>
-              <Dialog.Close className="text-muted-foreground hover:text-foreground"><X className="w-5 h-5" /></Dialog.Close>
+          <Dialog.Overlay className="ak-overlay" />
+          <Dialog.Content className="ak-editor" aria-describedby={undefined}>
+            <div className="ak-editor-title">
+              <Dialog.Title>{editingIndex !== null ? '编辑密钥' : formParentId ? '创建子密钥' : '新增密钥'}</Dialog.Title>
+              {editingIndex !== null && <span>{keys[editingIndex]?.name || maskKey(keys[editingIndex]?.api || '')}</span>}
+              <Dialog.Close aria-label="关闭编辑"><X /></Dialog.Close>
             </div>
-
-            <div className="flex-1 overflow-y-auto p-5 space-y-6">
-              {/* Basic Info Section */}
-              <section className="space-y-4">
-                <div className="text-sm font-semibold text-foreground border-b border-border pb-2 flex items-center gap-2">
-                  <Key className="w-4 h-4 text-primary" /> 基础信息
-                </div>
-
-                <div>
-                  <label className="text-sm font-medium text-foreground mb-1.5 block">Key 名称</label>
-                  <input
-                    type="text" value={formName} onChange={e => setFormName(e.target.value)}
-                    placeholder="例如 生产环境Key、测试用Key"
-                    className="w-full bg-background border border-border focus:border-primary px-3 py-2 rounded-lg text-sm text-foreground"
-                  />
-                  <p className="text-xs text-muted-foreground mt-1">为此 API Key 设置一个友好的显示名称</p>
-                </div>
-
-                <div>
-                  <label className="text-sm font-medium text-foreground mb-1.5 block">API Key</label>
-                  <div className="flex gap-2">
-                    <input
-                      type="text" value={formApi} onChange={e => setFormApi(e.target.value)}
-                      placeholder="zk-xxx..."
-                      className="flex-1 bg-background border border-border focus:border-primary px-3 py-2 rounded-lg text-sm font-mono text-foreground"
-                    />
-                    <button onClick={generateKey} className="bg-muted hover:bg-muted/80 text-foreground px-3 py-2 rounded-lg flex items-center gap-1.5 text-sm">
-                      <Wand2 className="w-4 h-4" /> 生成
-                    </button>
+            <ScrollPages tabs={editorPages} initial={initialPage} label="密钥" blocked={saving || showPluginSheet || isFetchModelsOpen} panels={{
+              基础: <div className="ke-section">
+                <h3><Key />基础信息</h3>
+                <label>密钥名称<input type="text" value={formName} onChange={e => setFormName(e.target.value)} placeholder="例如生产环境" /></label>
+                <div className="ke-field">
+                  <label htmlFor="ke-secret">API Key</label>
+                  <div className="ke-secret">
+                    <input id="ke-secret" className="ke-mono" type={revealed ? 'text' : 'password'} autoComplete="off" aria-label="API Key"
+                      value={formApi} onChange={e => setFormApi(e.target.value)} placeholder="zk-…" />
+                    <button aria-label={revealed ? '隐藏密钥' : '显示密钥'} onClick={() => setRevealed(!revealed)}>{revealed ? <EyeOff /> : <Eye />}</button>
+                    <button className="ke-link" onClick={generateKey}><Wand2 />生成</button>
                   </div>
-                  {/* 修改原因：管理员需要知道以星号结尾的 API Key 可作为 BYOK 通配符模板。 */}
-                  {/* 修改方式：仅补充说明文字和代码样式示例，不改变 API Key 输入、生成或保存逻辑。 */}
-                  {/* 目的：让 BYOK 模式的配置方式在管理页可见，减少误配置。 */}
-                  <p className="text-xs text-muted-foreground mt-1">建议使用以 zk- 开头的随机字符串。BYOK 模式：以 * 结尾作为通配符模板（如 <code className="font-mono bg-muted px-1 rounded">byok-gemini-*</code>），用户拼接真实上游 Key 后使用</p>
+                  <p className="ke-note">建议使用以 zk- 开头的随机密钥。BYOK 模板以 * 结尾，例如 byok-gemini-*。</p>
                 </div>
-
-                <div>
-                  <label className="text-sm font-medium text-foreground mb-1.5 block">角色 (role)</label>
-                  <input
-                    type="text" value={formRole} onChange={e => setFormRole(e.target.value)}
-                    placeholder="例如 admin, paid 或 user"
-                    className="w-full bg-background border border-border focus:border-primary px-3 py-2 rounded-lg text-sm text-foreground"
-                  />
-                  <p className="text-xs text-muted-foreground mt-1">包含 'admin' 的 Key 将被视为管理 Key</p>
+                <div className="ke-grid">
+                  <label>角色<input value={formRole} onChange={e => setFormRole(e.target.value)} placeholder="admin、paid 或 user" /></label>
+                  <label>所属上级<PlaneSelect label="所属上级" searchable value={formParentId} onChange={changeParent}
+                    options={[{ value: '', label: '独立密钥' }, ...parentOptions.map(key => ({
+                      value: key.id, label: nameOf(key), detail: maskKey(key.api),
+                    }))]} /></label>
                 </div>
-
-                <div className="border-t border-border pt-3">
-                  <label className="block text-sm font-medium">所属上级
-                    <select value={formParentId} onChange={event => changeParent(event.target.value)} className="mt-2 w-full rounded-lg border border-border bg-background px-3 py-2 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary">
-                      <option value="">独立 Key（无上级）</option>
-                      {parentOptions.map(key => <option key={key.id} value={key.id}>{key.name || '未命名 Key'}</option>)}
-                    </select>
-                  </label>
-                  {formParentId && <p className="mt-2 text-xs leading-relaxed text-muted-foreground">各项配置可继承或独立设置，权限和额度始终受上级限制。迁移不改变历史用量。</p>}
-                </div>
-              </section>
-              <section className="space-y-4">
-                <h3 className="border-b border-border pb-2 text-sm font-semibold">访问权限</h3>
-                {/* Groups */}
-                {inheritedField('groups', '分组', <div>
-                  <label className="text-sm font-medium text-foreground mb-1.5 block">分组</label>
-                  <div className="flex flex-wrap gap-2 mb-2 p-2 bg-muted/50 border border-border rounded-lg min-h-[40px]">
-                    {formGroups.map(g => (
-                      <span key={g} className="bg-background border border-border text-foreground px-2 py-1 rounded text-xs flex items-center gap-1">
-                        <Folder className="w-3 h-3" /> {g}
-                        <button onClick={() => removeGroup(g)} className="ml-1 text-muted-foreground hover:text-red-500"><X className="w-3 h-3" /></button>
-                      </span>
-                    ))}
+                <p className="ke-note">角色包含 admin 时具有管理权限。{formParentId && '权限和额度仍受上级限制。迁移不改变历史用量。'}</p>
+                {extraFields.length > 0 && <details className="ke-extra">
+                  <summary><ChevronRight />高级配置<span>{extraFields.length}</span></summary>
+                  <p className="ke-note">以下设置使用 JSON 格式，保留 0、false 和空列表。</p>
+                  {extraFields.map(field => <div key={field}>
+                    {inheritedField(field, field.slice(12), <textarea className="ke-mono" rows={3} aria-label={`${field.slice(12)} JSON 覆写`}
+                      value={overrideDrafts[field] ?? JSON.stringify(currentKeyPluginPreferences[field.slice(12)] ?? null, null, 2)}
+                      onChange={event => setOverrideDrafts(previous => ({ ...previous, [field]: event.target.value }))} />)}
+                  </div>)}
+                </details>}
+              </div>,
+              权限: <div className="ke-section">
+                <h3><ShieldCheck />访问权限</h3>
+                {inheritedField('groups', '分组', <KeyTags label="分组" values={formGroups} onChange={setFormGroups} placeholder="输入分组名，按回车添加" />)}
+                {inheritedField('model', '模型权限', <KeyTags label="模型规则" values={formModels} onChange={setFormModels}
+                  placeholder="输入模型规则，空格或逗号分隔" split={/[,\s]+/} copyable>
+                  <div className="ke-between">
+                    <button className="ke-link" onClick={openFetchModelsDialog} disabled={fetchingModels}><Download />{fetchingModels ? '正在获取…' : '获取模型'}</button>
+                    {formModels.length > 0 && <button className="ke-clear" onClick={clearAllModels}>清空全部</button>}
                   </div>
-                  <div className="flex gap-2">
-                    <input
-                      type="text" value={groupInput} onChange={e => setGroupInput(e.target.value)}
-                      onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); addGroup(); } }}
-                      placeholder="输入分组名..."
-                      className="flex-1 bg-background border border-border focus:border-primary px-3 py-2 rounded-lg text-sm text-foreground"
-                    />
-                    <button onClick={addGroup} className="bg-muted hover:bg-muted/80 text-foreground px-3 py-2 rounded-lg text-sm">添加</button>
-                  </div>
-                </div>)}
-              </section>
-
-              {/* Models Section */}
-              <section className="space-y-4">
-                <div className="text-sm font-semibold text-foreground border-b border-border pb-2 flex items-center gap-2">
-                  <Brain className="w-4 h-4 text-purple-500" /> 模型配置
-                </div>
-
-                {inheritedField('model', '模型权限', <>
-                {/* Actions */}
-                <div className="flex items-center gap-2">
-                  <button
-                    onClick={openFetchModelsDialog}
-                    disabled={fetchingModels}
-                    className="bg-muted hover:bg-muted/80 text-foreground px-3 py-2 rounded-lg text-sm flex items-center gap-1.5 disabled:opacity-50"
-                  >
-                    <Download className={`w-4 h-4 ${fetchingModels ? 'animate-spin' : ''}`} /> 获取模型
-                  </button>
-                  <button onClick={clearAllModels} className="bg-red-500/10 text-red-600 dark:text-red-500 px-3 py-2 rounded-lg text-sm">清空全部</button>
-                </div>
-
-                {/* Model Chips */}
-                <div className="bg-muted/50 border border-border rounded-lg p-3 min-h-[100px] max-h-[200px] overflow-y-auto">
-                  {formModels.length === 0 ? (
-                    <div className="text-center text-muted-foreground text-sm py-4">没有模型规则。独立 Key 或已覆写此字段的子 Key 将无法调用；未覆写的子 Key 继续继承上级。需要全部模型时请添加 all。</div>
-                  ) : (
-                    <div className="flex flex-wrap gap-2">
-                      {formModels.map((m, idx) => (
-                        <span
-                          key={idx}
-                          className="bg-background border border-border text-foreground text-xs font-mono px-2 py-1 rounded flex items-center gap-1 cursor-pointer hover:bg-muted"
-                          onClick={() => copyToClipboard(m)}
-                          title="点击复制"
-                        >
-                          {m}
-                          <button onClick={(e) => { e.stopPropagation(); removeModel(m); }} className="text-muted-foreground hover:text-red-500 ml-1">
-                            <X className="w-3 h-3" />
-                          </button>
-                        </span>
-                      ))}
-                    </div>
-                  )}
-                </div>
-
-                {/* Manual Input */}
-                <div>
-                  <label className="text-sm font-medium text-foreground mb-1.5 block">手动输入模型规则</label>
-                  <div className="flex gap-2">
-                    <input
-                      type="text" value={modelInput} onChange={e => setModelInput(e.target.value)}
-                      onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); addModelsFromInput(); } }}
-                      placeholder="例如 all, gpt-4o 用空格/逗号分隔"
-                      className="flex-1 bg-background border border-border focus:border-primary px-3 py-2 rounded-lg text-sm font-mono text-foreground"
-                    />
-                    <button onClick={addModelsFromInput} className="bg-muted hover:bg-muted/80 text-foreground px-3 py-2 rounded-lg text-sm">添加</button>
-                  </div>
-                  {/* 修改原因：BYOK 渠道需要通过“渠道名/*”这类模型规则授权全部模型。 */}
-                  {/* 修改方式：仅扩展手动输入模型规则下方的说明文字，并加入代码样式示例。 */}
-                  {/* 目的：让管理员在配置模型访问规则时能直接看到 BYOK 授权写法。 */}
-                  <p className="text-xs text-muted-foreground mt-1">多个用逗号或空格分隔，按回车快速添加。BYOK 用户可用 <code className="font-mono bg-muted px-1 rounded">渠道名/*</code> 授权访问指定 BYOK 渠道的所有模型</p>
-                </div>
+                  <p className="ke-note">{!formModels.length && '当前未授权任何模型。'}使用 all 授权全部模型，使用 渠道名/* 授权指定 BYOK 渠道。</p>
+                </KeyTags>)}
+              </div>,
+              配额: <div className="ke-section">
+                <h3><Wallet />配额</h3>
+                <p className="ke-note">限额按“数量/时间”填写，支持 K、M 和 :fixed。例如 20/min 或 1M/day:fixed。IP 和模型可以同时选择。</p>
+                {inheritedField('preferences.quota_rules', '配额规则', renderDimensionalRules())}
+                {inheritedField('preferences.quota', '兼容配额', <details className="ke-extra">
+                  <summary><ChevronRight />密钥、IP 和模型限速<span>{formQuotaRules.length + formModelLimits.length} 条</span></summary>
+                  {renderLegacyRules('key', '密钥配额')}
+                  {renderLegacyRules('ip', '单个 IP 配额')}
+                  {renderModelLimits()}
+                </details>)}
+              </div>,
+              访问控制: <div className="ke-section">
+                <h3><Ban />访问控制</h3>
+                {inheritedField('ip_blacklist', 'IP 黑名单', <>
+                  <textarea className="ke-mono" rows={3} aria-label="IP 黑名单" placeholder={'每行填写一个 IP 或 CIDR\n例如 192.0.2.0/24'}
+                    value={formIpBlacklistText} onChange={e => setFormIpBlacklistText(e.target.value)} />
+                  <p className="ke-note">全局和上级的黑名单始终生效。</p>
                 </>)}
-              </section>
-              {/* Access Control Section */}
-              <section className="space-y-4">
-                <div className="text-sm font-semibold text-foreground border-b border-border pb-2 flex items-center gap-2">
-                  <Ban className="w-4 h-4 text-red-500" /> 访问控制
-                </div>
-
-                {inheritedField('ip_blacklist', 'IP 黑名单', <div className="space-y-3">
-                  <label className="text-sm font-medium text-foreground mb-1.5 block">IP 黑名单</label>
-                  {/* 修改原因：每个 API Key 需要独立维护 IP 黑名单，且字段存放在 api_keys 条目顶层。 */}
-                  {/* 修改方式：在访问控制区域增加 textarea，一行一个 IP/CIDR，保存时解析到 target.ip_blacklist。 */}
-                  {/* 目的：当前 Key 命中黑名单时在鉴权层直接返回 ip_blocked。 */}
-                  <textarea
-                    value={formIpBlacklistText}
-                    onChange={e => setFormIpBlacklistText(e.target.value)}
-                    placeholder={'例如：\n1.2.3.4\n5.6.7.0/24'}
-                    className="w-full min-h-[96px] bg-background border border-border focus:border-primary px-3 py-2 rounded-lg text-sm font-mono text-foreground"
-                  />
-                  <p className="text-xs text-muted-foreground">全局及所有上级的黑名单仍会生效，当前配置不能解除上级限制。</p>
-                </div>)}
-
-                {inheritedField('preferences.excluded_channels', '排除渠道', <div className="space-y-3">
-                  <label className="text-sm font-medium text-foreground mb-1.5 block">排除渠道</label>
-                  <div className="bg-muted/50 border border-border rounded-lg p-3 min-h-[48px] max-h-[150px] overflow-y-auto">
-                    {formExcludedChannels.length === 0 ? (
-                      <div className="text-center text-muted-foreground text-xs py-1">未设置排除渠道</div>
-                    ) : (
-                      <div className="flex flex-wrap gap-2">
-                        {formExcludedChannels.map((item, idx) => (
-                          <span key={idx} className="bg-red-500/10 border border-red-500/30 text-red-600 dark:text-red-400 text-xs font-mono px-2 py-1 rounded flex items-center gap-1">
-                            {item}
-                            <button
-                              title="移除"
-                              onClick={() => setFormExcludedChannels(formExcludedChannels.filter((_, i) => i !== idx))}
-                              className="opacity-60 hover:opacity-100 ml-0.5"
-                            >
-                              <X className="w-3 h-3" />
-                            </button>
-                          </span>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-                  <div className="flex gap-2">
-                    <input
-                      type="text"
-                      value={excludedChannelInput}
-                      onChange={e => setExcludedChannelInput(e.target.value)}
-                      onKeyDown={e => {
-                        if (e.key === 'Enter') {
-                          e.preventDefault();
-                          const parts = excludedChannelInput.split(/[,]+/).map(s => s.trim()).filter(Boolean);
-                          if (parts.length > 0) {
-                            setFormExcludedChannels([...new Set([...formExcludedChannels, ...parts])]);
-                            setExcludedChannelInput('');
-                          }
-                        }
-                      }}
-                      placeholder="输入渠道名，逗号分隔"
-                      className="flex-1 bg-background border border-border focus:border-primary px-3 py-2 rounded-lg text-sm font-mono text-foreground"
-                    />
-                    <button
-                      onClick={() => {
-                        const parts = excludedChannelInput.split(/[,]+/).map(s => s.trim()).filter(Boolean);
-                        if (parts.length > 0) {
-                          setFormExcludedChannels([...new Set([...formExcludedChannels, ...parts])]);
-                          setExcludedChannelInput('');
-                        }
-                      }}
-                      className="bg-muted hover:bg-muted/80 text-foreground px-3 py-2 rounded-lg text-sm"
-                    >
-                      添加
-                    </button>
-                  </div>
-                  <p className="text-xs text-muted-foreground">命中后将直接排除整个渠道。</p>
-                </div>)}
-
-                {inheritedField('preferences.excluded_models', '排除模型', <div className="space-y-3">
-                  <label className="text-sm font-medium text-foreground mb-1.5 block">排除模型</label>
-                  <div className="bg-muted/50 border border-border rounded-lg p-3 min-h-[48px] max-h-[150px] overflow-y-auto">
-                    {formExcludedModels.length === 0 ? (
-                      <div className="text-center text-muted-foreground text-xs py-1">未设置排除模型</div>
-                    ) : (
-                      <div className="flex flex-wrap gap-2">
-                        {formExcludedModels.map((item, idx) => (
-                          <span key={idx} className="bg-orange-500/10 border border-orange-500/30 text-orange-600 dark:text-orange-400 text-xs font-mono px-2 py-1 rounded flex items-center gap-1">
-                            {item}
-                            <button
-                              title="移除"
-                              onClick={() => setFormExcludedModels(formExcludedModels.filter((_, i) => i !== idx))}
-                              className="opacity-60 hover:opacity-100 ml-0.5"
-                            >
-                              <X className="w-3 h-3" />
-                            </button>
-                          </span>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-                  <div className="flex gap-2">
-                    <input
-                      type="text"
-                      value={excludedModelInput}
-                      onChange={e => setExcludedModelInput(e.target.value)}
-                      onKeyDown={e => {
-                        if (e.key === 'Enter') {
-                          e.preventDefault();
-                          const parts = excludedModelInput.split(/[,]+/).map(s => s.trim()).filter(Boolean);
-                          if (parts.length > 0) {
-                            setFormExcludedModels([...new Set([...formExcludedModels, ...parts])]);
-                            setExcludedModelInput('');
-                          }
-                        }
-                      }}
-                      placeholder="输入模型名、模型前缀* 或 渠道名/模型名"
-                      className="flex-1 bg-background border border-border focus:border-primary px-3 py-2 rounded-lg text-sm font-mono text-foreground"
-                    />
-                    <button
-                      onClick={() => {
-                        const parts = excludedModelInput.split(/[,]+/).map(s => s.trim()).filter(Boolean);
-                        if (parts.length > 0) {
-                          setFormExcludedModels([...new Set([...formExcludedModels, ...parts])]);
-                          setExcludedModelInput('');
-                        }
-                      }}
-                      className="bg-muted hover:bg-muted/80 text-foreground px-3 py-2 rounded-lg text-sm"
-                    >
-                      添加
-                    </button>
-                  </div>
-                  <p className="text-xs text-muted-foreground">
-                    支持三种格式：
-                    <code className="bg-muted px-1 rounded">模型名</code>
-                    、<code className="bg-muted px-1 rounded">模型名前缀*</code>
-                    、<code className="bg-muted px-1 rounded">渠道名/模型名</code>
-                    。渠道名/模型名同样支持 <code className="bg-muted px-1 rounded">*</code> 前缀通配。
-                  </p>
-                </div>)}
-              </section>
-
-
-              {/* Quota Section */}
-              <section className="space-y-4">
-                <div className="text-sm font-semibold text-foreground border-b border-border pb-2 flex items-center gap-2">
-                  <Wallet className="w-4 h-4 text-emerald-500" /> 配额 (Quota)
-                </div>
-                {/* 新规则按分组维度与度量编辑；已有 preferences.quota 仅在存在时显示兼容编辑区。 */}
-                <div className="space-y-3">
-                  {inheritedField('preferences.quota_rules', '配额规则', renderDimensionalRuleCard())}
-                  {inheritedField('preferences.quota', '兼容配额规则', (
-                    <details className="rounded-xl border border-border bg-muted/10 p-3">
-                      <summary className="cursor-pointer text-xs font-medium text-muted-foreground">兼容旧配额规则</summary>
-                      <div className="mt-3 space-y-3">
-                        {renderQuotaRuleCard('key', '兼容 Key 级规则', <Key className="w-4 h-4" />)}
-                        {renderQuotaRuleCard('ip', '兼容 Per-IP 规则', <Globe className="w-4 h-4" />)}
-                        {renderModelLimitCard()}
-                      </div>
-                    </details>
-                  ))}
-                  <div className="text-[10px] text-muted-foreground space-y-0.5">
-                    <div>格式: <code className="bg-muted px-1 rounded">数量/时间</code>，可选 <code className="bg-muted px-1 rounded">:fixed</code> 后缀。支持 <code className="bg-muted px-1 rounded">K</code> <code className="bg-muted px-1 rounded">M</code> 缩写。</div>
-                    <div>新规则将分组维度与度量分开；IP 和模型可以同时选择。兼容规则继续支持旧 preferences.quota 配置。</div>
-                  </div>
-                </div>
-              </section>
-
-              {/* Key Pipeline Section */}
-              <section className="space-y-4">
-                <div className="text-sm font-semibold text-foreground border-b border-border pb-2 flex items-center gap-2">
-                  <ArrowRight className="w-4 h-4 text-cyan-500" /> 请求流水线
-                </div>
-                {inheritedField('preferences.enabled_plugins', '请求插件', <>
-                {(() => {
-                  const toggleKN = (id: string) => setActiveKeyNode(prev => prev === id ? null : id);
-                  const inboundCount = formEnabledPlugins.filter(p => {
-                    const n = parseEnabledPlugin(p).name;
-                    const info = allPlugins.find((pl: any) => (pl.plugin_name || pl.name) === n);
-                    return !info || (info.inbound_interceptors?.length ?? 0) > 0;
-                  }).length;
-                  const outboundCount = formEnabledPlugins.filter(p => {
-                    const n = parseEnabledPlugin(p).name;
-                    const info = allPlugins.find((pl: any) => (pl.plugin_name || pl.name) === n);
-                    return info && (info.key_outbound_interceptors?.length ?? 0) > 0;
-                  }).length;
-                  return (
-                    <div className="bg-muted/50 border border-border rounded-xl px-4 pt-4 pb-3 overflow-visible">
-                      <div className="flex items-center justify-center gap-0">
-                        {/* 入 */}
-                        <div className="flex flex-col items-center flex-shrink-0">
-                          <div className="w-8 h-8 rounded-full flex items-center justify-center border border-border bg-muted text-muted-foreground">
-                            <Smartphone className="w-3.5 h-3.5" />
-                          </div>
-                          <span className="mt-1.5 text-[10px] text-muted-foreground">入</span>
-                        </div>
-                        {/* → */}
-                        <div className="flex items-center h-10 min-w-[8px] flex-1 max-w-[20px] relative mx-0.5 flex-shrink-0">
-                          <div className="absolute top-1/2 left-0 right-[5px] h-px bg-border" />
-                          <div className="absolute right-0 top-1/2 -translate-y-1/2 border-t-[3px] border-t-transparent border-b-[3px] border-b-transparent border-l-[5px] border-l-border" />
-                        </div>
-                        {/* 入站拦截 */}
-                        <div className="flex flex-col items-center cursor-pointer group flex-shrink-0" onClick={() => toggleKN('key_inbound')}>
-                          <div className={`relative w-10 h-10 rounded-xl flex items-center justify-center border-[1.5px] transition-all ${
-                            activeKeyNode === 'key_inbound'
-                              ? 'border-primary bg-primary/10 shadow-[0_0_14px_rgba(99,102,241,0.2)]'
-                              : 'border-border bg-muted group-hover:border-primary/50'}`}>
-                            <span className={`transition-colors ${activeKeyNode === 'key_inbound' ? 'text-primary' : 'text-muted-foreground group-hover:text-foreground'}`}>
-                              <ShieldCheck className="w-4 h-4" />
-                            </span>
-                            <span className={`absolute -top-1.5 -right-1.5 text-[9px] font-bold w-4 h-4 rounded-full flex items-center justify-center border-[1.5px] border-card ${
-                              inboundCount === 0 ? 'bg-muted-foreground/50 text-card' : 'bg-primary text-primary-foreground'}`}>
-                              {inboundCount}
-                            </span>
-                          </div>
-                          <span className={`mt-1.5 text-[10px] font-medium transition-colors whitespace-nowrap ${activeKeyNode === 'key_inbound' ? 'text-foreground' : 'text-muted-foreground group-hover:text-foreground'}`}>入站拦截</span>
-                        </div>
-                        {/* → */}
-                        <div className="flex items-center h-10 min-w-[8px] flex-1 max-w-[20px] relative mx-0.5 flex-shrink-0">
-                          <div className="absolute top-1/2 left-0 right-[5px] h-px bg-border" />
-                          <div className="absolute right-0 top-1/2 -translate-y-1/2 border-t-[3px] border-t-transparent border-b-[3px] border-b-transparent border-l-[5px] border-l-border" />
-                        </div>
-                        {/* 渠道 */}
-                        <div className="flex flex-col items-center flex-shrink-0">
-                          <div className="w-10 h-10 rounded-xl flex items-center justify-center border-[1.5px] border-dashed border-cyan-400/40 bg-muted text-cyan-500">
-                            <Puzzle className="w-4 h-4" />
-                          </div>
-                          <span className="mt-1.5 text-[10px] font-medium text-muted-foreground">渠道</span>
-                        </div>
-                        {/* → */}
-                        <div className="flex items-center h-10 min-w-[8px] flex-1 max-w-[20px] relative mx-0.5 flex-shrink-0">
-                          <div className="absolute top-1/2 left-0 right-[5px] h-px bg-border" />
-                          <div className="absolute right-0 top-1/2 -translate-y-1/2 border-t-[3px] border-t-transparent border-b-[3px] border-b-transparent border-l-[5px] border-l-border" />
-                        </div>
-                        {/* 出站拦截 */}
-                        <div className="flex flex-col items-center cursor-pointer group flex-shrink-0" onClick={() => toggleKN('key_outbound')}>
-                          <div className={`relative w-10 h-10 rounded-xl flex items-center justify-center border-[1.5px] transition-all ${
-                            activeKeyNode === 'key_outbound'
-                              ? 'border-orange-500 bg-orange-500/10 shadow-[0_0_14px_rgba(249,115,22,0.2)]'
-                              : 'border-border bg-muted group-hover:border-orange-500/50'}`}>
-                            <span className={`transition-colors ${activeKeyNode === 'key_outbound' ? 'text-orange-500' : 'text-muted-foreground group-hover:text-foreground'}`}>
-                              <PackageCheck className="w-4 h-4" />
-                            </span>
-                            <span className={`absolute -top-1.5 -right-1.5 text-[9px] font-bold w-4 h-4 rounded-full flex items-center justify-center border-[1.5px] border-card ${
-                              outboundCount === 0 ? 'bg-muted-foreground/50 text-card' : 'bg-orange-500 text-white'}`}>
-                              {outboundCount}
-                            </span>
-                          </div>
-                          <span className={`mt-1.5 text-[10px] font-medium transition-colors whitespace-nowrap ${activeKeyNode === 'key_outbound' ? 'text-foreground' : 'text-muted-foreground group-hover:text-foreground'}`}>出站拦截</span>
-                        </div>
-                        {/* → */}
-                        <div className="flex items-center h-10 min-w-[8px] flex-1 max-w-[20px] relative mx-0.5 flex-shrink-0">
-                          <div className="absolute top-1/2 left-0 right-[5px] h-px bg-border" />
-                          <div className="absolute right-0 top-1/2 -translate-y-1/2 border-t-[3px] border-t-transparent border-b-[3px] border-b-transparent border-l-[5px] border-l-border" />
-                        </div>
-                        {/* 出 */}
-                        <div className="flex flex-col items-center flex-shrink-0">
-                          <div className="w-8 h-8 rounded-full flex items-center justify-center border border-border bg-muted text-muted-foreground">
-                            <CheckCircle2 className="w-3.5 h-3.5" />
-                          </div>
-                          <span className="mt-1.5 text-[10px] text-muted-foreground">出</span>
-                        </div>
-                      </div>
-
-                      {activeKeyNode && (
-                        <div className="mt-3 bg-muted/50 border border-border rounded-lg overflow-visible animate-in fade-in slide-in-from-top-1 duration-150">
-                          {activeKeyNode === 'key_inbound' && (
-                            <DetailPanel icon={<ShieldCheck className="w-4 h-4" />} title="Key 入站拦截" desc="鉴权后 · 分配前">
-                              {(() => {
-                                const inboundEntries = enabledPluginEntries.filter(e => {
-                                  const info = e.info;
-                                  return !info || (info.inbound_interceptors?.length ?? 0) > 0 || (info.channel_inbound_interceptors?.length ?? 0) > 0;
-                                });
-                                return inboundEntries.length === 0 ? (
-                                  <p className="text-xs text-muted-foreground italic">未启用任何入站拦截器</p>
-                                ) : (
-                                  <div className="space-y-2 mb-3">
-                                    {inboundEntries.map((p) => (
-                                      <PluginCard
-                                        key={p.entryIndex}
-                                        name={p.name}
-                                        opts={p.opts}
-                                        hasOpts={p.hasOpts}
-                                        description={p.description}
-                                        paramsSchema={p.paramsSchema}
-                                        paramsHint={p.paramsHint}
-                                        onRemove={() => removePluginAt(p.entryIndex)}
-                                        onOptsChange={(opts) => updatePluginOptsAt(p.entryIndex, p.name, opts)}
-                                      />
-                                    ))}
-                                  </div>
-                                );
-                              })()}
-                              <PluginAddDropdown
-                                stage="inbound"
-                                allPlugins={allPlugins}
-                                enabledPluginNames={enabledPluginNames}
-                                openMenu={openAddMenu}
-                                setOpenMenu={setOpenAddMenu}
-                                onAdd={addPlugin}
-                                onOpenPluginSheet={() => setShowPluginSheet(true)}
-                              />
-                            </DetailPanel>
-                          )}
-                          {activeKeyNode === 'key_outbound' && (
-                            <DetailPanel icon={<PackageCheck className="w-4 h-4" />} title="Key 出站拦截" desc="渠道返回后 · 客户端前">
-                              {(() => {
-                                const outboundEntries = enabledPluginEntries.filter(e => {
-                                  const info = e.info;
-                                  return info && (info.key_outbound_interceptors?.length ?? 0) > 0;
-                                });
-                                return outboundEntries.length === 0 ? (
-                                  <p className="text-xs text-muted-foreground italic">未启用任何出站拦截器</p>
-                                ) : (
-                                  <div className="space-y-2 mb-3">
-                                    {outboundEntries.map((p) => (
-                                      <PluginCard
-                                        key={p.entryIndex}
-                                        name={p.name}
-                                        opts={p.opts}
-                                        hasOpts={p.hasOpts}
-                                        description={p.description}
-                                        paramsSchema={p.paramsSchema}
-                                        paramsHint={p.paramsHint}
-                                        onRemove={() => removePluginAt(p.entryIndex)}
-                                        onOptsChange={(opts) => updatePluginOptsAt(p.entryIndex, p.name, opts)}
-                                      />
-                                    ))}
-                                  </div>
-                                );
-                              })()}
-                              <PluginAddDropdown
-                                stage="outbound"
-                                allPlugins={allPlugins}
-                                enabledPluginNames={enabledPluginNames}
-                                openMenu={openAddMenu}
-                                setOpenMenu={setOpenAddMenu}
-                                onAdd={addPlugin}
-                                onOpenPluginSheet={() => setShowPluginSheet(true)}
-                              />
-                            </DetailPanel>
-                          )}
-                        </div>
-                      )}
-                    </div>
-                  );
-                })()}
-                </>)}
-              </section>
-
-              {extraFields.length > 0 && <details className="rounded-lg border border-border p-3">
-                <summary className="cursor-pointer text-sm font-medium">高级配置</summary>
-                <p className="mt-2 text-xs text-muted-foreground">仅用于没有专用表单的额外请求配置。JSON 中的 0、false 和空列表均会保留。</p>
-                <div className="mt-3 space-y-4">{extraFields.map(field => <div key={field}>
-                  {inheritedField(field, field.slice(12), <label className="block text-xs">{field.slice(12)}
-                    <textarea aria-label={`${field.slice(12)} JSON 覆写`} value={overrideDrafts[field] ?? JSON.stringify(currentKeyPluginPreferences[field.slice(12)] ?? null, null, 2)} onChange={event => setOverrideDrafts(previous => ({ ...previous, [field]: event.target.value }))} className="mt-2 min-h-20 w-full rounded-lg border border-border bg-background p-2 font-mono focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary" />
-                  </label>)}
-                </div>)}</div>
-              </details>}
+                {inheritedField('preferences.excluded_channels', '排除渠道', <KeyTags label="排除渠道" values={formExcludedChannels}
+                  onChange={setFormExcludedChannels} split={/,/} placeholder="输入渠道名，逗号分隔" />)}
+                {inheritedField('preferences.excluded_models', '排除模型', <KeyTags label="排除模型" values={formExcludedModels}
+                  onChange={setFormExcludedModels} split={/,/} placeholder="输入模型名，逗号分隔">
+                  <p className="ke-note">支持模型名、模型前缀* 和 渠道名/模型名。指定渠道时也可使用前缀匹配。</p>
+                </KeyTags>)}
+              </div>,
+              插件: <div className="ke-section">
+                <h3><Puzzle />请求流水线</h3>
+                {inheritedField('preferences.enabled_plugins', '请求插件', <KeyPipeline plugins={allPlugins} entries={formEnabledPlugins}
+                  onOpenPluginSheet={() => setShowPluginSheet(true)} onAdd={addPlugin} onRemove={removePluginAt} onChange={updatePluginOptsAt} />)}
+              </div>,
+            }} />
+            <div className="ak-editor-footer">
+              <Dialog.Close className="ke-cancel">取消</Dialog.Close>
+              <button disabled={saving || loading} onClick={handleSave} className="ak-main"><Save />{saving ? '保存中…' : '保存'}</button>
             </div>
-
-            {/* Footer */}
-            <div className="p-4 bg-muted/30 border-t border-border flex justify-end gap-3">
-              <Dialog.Close className="px-4 py-2 text-sm font-medium text-foreground bg-muted hover:bg-muted/80 rounded-lg">取消</Dialog.Close>
-              <button onClick={handleSave} className="px-4 py-2 text-sm font-medium text-primary-foreground bg-primary hover:bg-primary/90 rounded-lg flex items-center gap-1.5">
-                <Save className="w-4 h-4" /> 保存
-              </button>
-            </div>
-
-            {/* Plugin Tab Button — 与渠道编辑面板保持一致 */}
-            {!showPluginSheet && !isInherited('preferences.enabled_plugins') && (
-              <button
-                onClick={() => setShowPluginSheet(true)}
-                className="absolute hidden sm:flex flex-col items-center gap-1.5 py-4 w-8 bg-muted border border-border border-r-0 rounded-l-lg cursor-pointer transition-all hover:bg-emerald-500/10 hover:w-9"
-                style={{ left: 0, top: '25%', transform: 'translate(-100%, -50%)', writingMode: 'vertical-rl', textOrientation: 'mixed' }}
-              >
-                <Puzzle className="w-4 h-4 text-emerald-500" style={{ writingMode: 'horizontal-tb' }} />
-                <span className="text-xs font-semibold text-emerald-500 tracking-wider">插件</span>
-                <span className="text-[10px] font-medium bg-emerald-500 text-white rounded-full px-1.5 min-w-[18px] text-center" style={{ writingMode: 'horizontal-tb' }}>
-                  {formEnabledPlugins.length}
-                </span>
-              </button>
-            )}
 
             <InterceptorSheet
               open={showPluginSheet && !isInherited('preferences.enabled_plugins')}
@@ -2575,94 +1460,40 @@ export default function Admin() {
         </Dialog.Portal>
       </Dialog.Root>
 
-      {/* ========== Fetch Models Dialog ========== */}
       <Dialog.Root open={isFetchModelsOpen} onOpenChange={setIsFetchModelsOpen}>
         <Dialog.Portal>
-          <Dialog.Overlay className="fixed inset-0 bg-black/60 z-50" />
-          <Dialog.Content className="fixed left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 w-[600px] max-w-[95vw] max-h-[80vh] bg-background border border-border rounded-xl shadow-2xl z-50 flex flex-col">
-            <div className="p-5 border-b border-border">
-              <Dialog.Title className="text-lg font-bold text-foreground">选择模型</Dialog.Title>
-              <p className="text-sm text-muted-foreground mt-1">当前分组: {formGroups.join(', ')}</p>
+          <Dialog.Overlay className="ak-overlay ke-overlay" />
+          <Dialog.Content className="ke-dialog ke-models">
+            <Dialog.Title>选择模型</Dialog.Title>
+            <Dialog.Description className="ke-note">分组 {modelGroups.join('、')}</Dialog.Description>
+            <label className="ke-search"><Search /><input aria-label="搜索模型" value={modelSearchQuery} onChange={e => setModelSearchQuery(e.target.value)} placeholder="搜索模型名称" /></label>
+            <div className="ke-between"><span>显示 {filteredFetchedModels.length} / {fetchedModels.length}</span>
+              <button className="ke-link" onClick={selectAllVisible}>全选</button>
+              <button className="ke-clear" onClick={deselectAllVisible}>全不选</button>
             </div>
-
-            <div className="p-4 border-b border-border">
-              <div className="relative">
-                <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground" />
-                <input
-                  type="text" value={modelSearchQuery} onChange={e => setModelSearchQuery(e.target.value)}
-                  placeholder="搜索模型名称..."
-                  className="w-full bg-muted border border-border pl-10 pr-4 py-2.5 rounded-full text-sm text-foreground"
-                />
-              </div>
+            <div className="ke-model-list">
+              {filteredFetchedModels.map(model => <button key={model} aria-pressed={selectedModels.has(model)} onClick={() => toggleModelSelect(model)}>
+                <Check />{model}{formModels.includes(model) && <span>已添加</span>}
+              </button>)}
+              {!filteredFetchedModels.length && <p className="ke-note">未找到匹配的模型</p>}
             </div>
-
-            <div className="p-4 border-b border-border flex items-center justify-between">
-              <span className="text-sm text-muted-foreground">
-                显示 {filteredFetchedModels.length} / {fetchedModels.length} 个模型，已选 {selectedModels.size} 个
-              </span>
-              <div className="flex gap-2">
-                <button onClick={selectAllVisible} className="text-sm text-primary hover:underline">全选</button>
-                <button onClick={deselectAllVisible} className="text-sm text-muted-foreground hover:text-foreground">全不选</button>
-              </div>
-            </div>
-
-            <div className="flex-1 overflow-y-auto max-h-[360px]">
-              {filteredFetchedModels.map(model => {
-                const isSelected = selectedModels.has(model);
-                const isExisting = formModels.includes(model);
-                return (
-                  <div
-                    key={model}
-                    onClick={() => toggleModelSelect(model)}
-                    className="px-4 py-2.5 flex items-center hover:bg-muted cursor-pointer border-b border-border last:border-b-0"
-                  >
-                    <div className={`w-5 h-5 rounded border-2 flex items-center justify-center mr-3 transition-colors ${isSelected ? 'bg-primary border-primary' : 'border-muted-foreground/50'}`}>
-                      {isSelected && <Check className="w-3 h-3 text-primary-foreground" />}
-                    </div>
-                    <span className="flex-1 font-mono text-sm text-foreground truncate">{model}</span>
-                    {isExisting && <span className="text-xs bg-primary/20 text-primary px-2 py-0.5 rounded">已添加</span>}
-                  </div>
-                );
-              })}
-            </div>
-
-            <div className="p-4 border-t border-border flex justify-end gap-3">
-              <Dialog.Close className="px-4 py-2 text-sm font-medium text-foreground bg-muted hover:bg-muted/80 rounded-lg">取消</Dialog.Close>
-              <button onClick={confirmFetchModels} className="px-4 py-2 text-sm font-medium text-primary-foreground bg-primary hover:bg-primary/90 rounded-lg">
-                确认选择 ({selectedModels.size})
-              </button>
+            <div className="ke-actions"><Dialog.Close className="ke-cancel">取消</Dialog.Close>
+              <button className="ak-main" onClick={confirmFetchModels}>确认选择（{selectedModels.size}）</button>
             </div>
           </Dialog.Content>
         </Dialog.Portal>
       </Dialog.Root>
 
-      {/* ========== Add Credits Dialog ========== */}
       <Dialog.Root open={isCreditsOpen} onOpenChange={setIsCreditsOpen}>
         <Dialog.Portal>
-          <Dialog.Overlay className="fixed inset-0 bg-black/60 z-50" />
-          <Dialog.Content className="fixed left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 w-[400px] max-w-[95vw] bg-background border border-border rounded-xl shadow-2xl z-50 p-6">
-            <Dialog.Title className="text-lg font-bold text-foreground flex items-center gap-2 mb-4">
-              <Wallet className="w-5 h-5 text-emerald-500" /> 为 API Key 添加额度
-            </Dialog.Title>
-
-            <div className="text-sm text-muted-foreground break-all bg-muted p-3 rounded-lg font-mono border border-border mb-4">
-              目标: {creditsTargetKey.slice(0, 15)}...
-            </div>
-
-            <div className="mb-6">
-              <label className="text-sm font-medium text-foreground mb-1.5 block">增加额度</label>
-              <input
-                type="number" value={creditsAmount} onChange={e => setCreditsAmount(e.target.value)}
-                placeholder="例如 100"
-                autoFocus
-                className="w-full bg-background border border-border focus:border-emerald-500 px-3 py-2.5 rounded-lg text-sm text-foreground"
-              />
-              <p className="text-xs text-muted-foreground mt-2">单位与统计模块中的 credits 相同，必须为正数</p>
-            </div>
-
-            <div className="flex justify-end gap-3">
-              <Dialog.Close className="px-4 py-2 text-sm font-medium text-foreground bg-muted hover:bg-muted/80 rounded-lg">取消</Dialog.Close>
-              <button onClick={handleAddCredits} className="px-4 py-2 text-sm font-medium text-white bg-emerald-600 hover:bg-emerald-500 rounded-lg">确认添加</button>
+          <Dialog.Overlay className="ak-overlay" />
+          <Dialog.Content className="ke-dialog">
+            <Dialog.Title>添加额度</Dialog.Title>
+            <Dialog.Description className="ke-mono">{maskKey(creditsTargetKey)}</Dialog.Description>
+            <label>增加额度<input type="number" value={creditsAmount} onChange={e => setCreditsAmount(e.target.value)} placeholder="例如 100" /></label>
+            <p className="ke-note">请输入正数，单位与统计中的 credits 相同。</p>
+            <div className="ke-actions"><Dialog.Close className="ke-cancel">取消</Dialog.Close>
+              <button className="ak-main" onClick={handleAddCredits}>确认添加</button>
             </div>
           </Dialog.Content>
         </Dialog.Portal>
@@ -2670,11 +1501,10 @@ export default function Admin() {
 
       <Dialog.Root open={branchUsageKey !== null} onOpenChange={open => { if (!open) setBranchUsageKey(null); }}>
         <Dialog.Portal>
-          <Dialog.Overlay className="fixed inset-0 bg-black/60 z-40" />
-          <Dialog.Content className="fixed right-0 top-0 z-50 h-full w-full max-w-xl space-y-4 overflow-y-auto border-l border-border bg-background p-5 shadow-xl">
-            <div className="flex items-center justify-between"><Dialog.Title className="text-lg font-semibold">用量汇总</Dialog.Title><Dialog.Close aria-label="关闭用量汇总" className="rounded p-2 hover:bg-muted"><X className="h-4 w-4" /></Dialog.Close></div>
-            <Dialog.Description className="text-sm text-muted-foreground">查看当前 Key 直接调用或包含下级的历史用量。</Dialog.Description>
-            {branchUsageKey?.id && token && <KeyBranchUsage id={branchUsageKey.id} token={token} name={branchUsageKey.name || '当前 Key'} />}
+          <Dialog.Overlay className="ak-overlay" />
+          <Dialog.Content className="ak-editor ke-usage" aria-describedby={undefined}>
+            <div className="ak-editor-title"><Dialog.Title>用量汇总</Dialog.Title><Dialog.Close aria-label="关闭用量汇总"><X /></Dialog.Close></div>
+            {branchUsageKey?.id && token && <KeyBranchUsage id={branchUsageKey.id} token={token} name={branchUsageKey.name || '当前密钥'} />}
           </Dialog.Content>
         </Dialog.Portal>
       </Dialog.Root>

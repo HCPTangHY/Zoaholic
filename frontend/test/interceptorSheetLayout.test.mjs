@@ -32,6 +32,16 @@ assert.deepEqual(filterPlugins(plugins, 'all', 'claude'), [plugins[2]], '名称�
 assert.deepEqual(filterPlugins(plugins, 'all', 'compatibility'), [plugins[2]], '描述搜索应忽略大小写');
 assert.deepEqual(filterPlugins(plugins, 'request', '工具'), [plugins[2]], '应支持中文描述和阶段筛选');
 assert.deepEqual(filterPlugins(plugins, 'response', '工具'), [], '搜索不应包含其他阶段的插件');
+const rich = { plugin_name: 'filter', channel_inbound_interceptors: [{}], metadata: { params_schema: [{ label: '过滤模式' }] } };
+assert.deepEqual(filterPlugins([...plugins, rich], 'channel_inbound', '过滤模式'), [rich]);
+assert.deepEqual(filterPlugins([...plugins, rich], 'key_outbound', ''), []);
+assert.deepEqual(filterPlugins([{ plugin_name: 'exit', key_outbound_interceptors: [{}] }], 'key_outbound', 'exit').map(p => p.plugin_name), ['exit']);
+
+const style = readFileSync(path.resolve(__dirname, '../src/components/InterceptorSheet.css'), 'utf8');
+assert.match(source, /<aside [^>]*data-channel-shelf=/, '侧栏的实际宽度供抽屉轮廓使用');
+assert.match(style, /@media \(min-width:1120px\)[\s\S]*?\.ips-shelf\[data-channel-shelf\][\s\S]*?background:transparent/);
+assert.match(source, /const entries = live \? enabledPlugins : pending/, '渠道编辑实时同步，API Key 面板保留本地草稿');
+assert.match(source, /if \(!update\.errors\.size\) submit\(entries, update\)/, '只同步通过校验的渠道配置');
 
 // Tab 和搜索过滤之后，应把已启用和未启用插件拆成两组展示。
 assert.match(source, /const selectedPlugins: PluginOption\[\] = \[\]/, '应保留已启用分组');

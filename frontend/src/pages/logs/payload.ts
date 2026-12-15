@@ -80,7 +80,12 @@ function request(body: Fields): Payload | null {
 function response(body: Fields, stream: string): Payload | null {
   const calls = new Map<number, Call>();
   let answer = '', thinking = '', model = '', usage: Fields = {};
+  let native: Fields | undefined;
   function consume(event: Fields) {
+    if (event.type === 'response.output_text.delta') answer += text(event.delta);
+    if (event.type === 'response.completed' || event.type === 'response.incomplete') native = object(event.response);
+    else if (event.object === 'response' || event.object === 'response.compaction' || Array.isArray(event.output)
+      || (!event.object && !event.choices && 'input_tokens_details' in object(event.usage))) native = event;
     const message = object(event.message);
     model ||= text(event.model ?? event.modelVersion ?? message.model);
     usage = { ...usage, ...object(message.usage), ...object(event.usage), ...object(event.usageMetadata) };
@@ -122,12 +127,33 @@ function response(body: Fields, stream: string): Payload | null {
       try { consume(object(JSON.parse(match[1]))); } catch { /* 不完整的事件不影响其他片段 */ }
     }
   } else consume(body);
-  if (!answer && !thinking && !calls.size) return null;
+  if (native) {
+    model = text(native.model) || model;
+    usage = { ...usage, ...object(native.usage) };
+    // 终止事件会重复完整输出。已有增量文本时只读取用量和工具调用。
+    const readText = !answer;
+    for (const raw of list(native.output)) {
+      const item = object(raw);
+      if (item.type === 'function_call') calls.set(calls.size, call({ ...item, id: item.call_id ?? item.id }));
+      if (readText && item.type === 'message') {
+        for (const block of list(item.content)) {
+          const part = object(block);
+          if (part.type === 'output_text') answer += text(part.text);
+        }
+      }
+    }
+  }
+  const hasMessage = Boolean(answer || thinking || calls.size);
+  const input = (native ? usage.input_tokens ?? usage.prompt_tokens : usage.prompt_tokens ?? usage.input_tokens) ?? usage.promptTokenCount;
+  const output = (native ? usage.output_tokens ?? usage.completion_tokens : usage.completion_tokens ?? usage.output_tokens) ?? usage.candidatesTokenCount;
+  const inputCache = object(usage.input_tokens_details).cached_tokens;
+  const chatCache = object(usage.prompt_tokens_details).cached_tokens;
+  const cached = (native ? inputCache ?? chatCache : chatCache ?? inputCache) ?? usage.cached_tokens
+    ?? usage.prompt_cache_hit_tokens ?? usage.cachedContentTokenCount ?? usage.cache_read_input_tokens;
+  if (!hasMessage && (!native || (input == null && output == null && cached == null))) return null;
   return {
-    messages: [{ role: 'assistant', text: answer, thinking, calls: [...calls.values()] }],
-    meta: meta({ 模型: model, 输入: usage.prompt_tokens ?? usage.input_tokens ?? usage.promptTokenCount,
-      输出: usage.completion_tokens ?? usage.output_tokens ?? usage.candidatesTokenCount,
-      缓存命中: object(usage.prompt_tokens_details).cached_tokens ?? usage.cache_read_input_tokens ?? usage.cachedContentTokenCount }),
+    messages: hasMessage ? [{ role: 'assistant', text: answer, thinking, calls: [...calls.values()] }] : [],
+    meta: meta({ 模型: model, 输入: input, 输出: output, 缓存命中: cached }),
   };
 }
 

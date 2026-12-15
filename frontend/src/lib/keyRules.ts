@@ -1,10 +1,15 @@
 export type KeyRuleRetryMode = 'default' | 'force' | 'disable';
 
-type KeyRuleMatch = 'default' | { status?: number[]; keyword?: string[] };
+// 旧配置里的单个关键词可能包含逗号，只有用户重新编辑时才按列表拆分。
+type KeyRuleMatch = 'default' | {
+  status?: number[] | number | string;
+  keyword?: string[] | string;
+  _keywordDraft?: string;
+};
 
 export interface KeyRuleConfig {
   match: KeyRuleMatch;
-  duration?: number;
+  duration?: number | string;
   remap?: number | string;
   retry?: boolean | string;
   [key: string]: unknown;
@@ -48,6 +53,35 @@ export function formatKeyRuleKeywordsInput(keyword: unknown): string {
   return String(keyword);
 }
 
+export function getKeyRuleError(rule: KeyRuleConfig) {
+  const { match, duration, remap } = rule ?? {};
+  if (match !== 'default') {
+    if (match?.keyword == null || match.status != null) {
+      const codes = formatKeyRuleStatusInput(match?.status).trim().split(/[,，\s]+/);
+      if (codes.some(code => !/^\d+$/.test(code) || !Number.isSafeInteger(Number(code)))) {
+        return { field: 'status', message: '请填写状态码，多个值用逗号分隔' };
+      }
+    }
+    if (match?.keyword != null && !parseKeyRuleKeywordsInput(match._keywordDraft ?? formatKeyRuleKeywordsInput(match.keyword)).length) {
+      return { field: 'keyword', message: '请填写关键词' };
+    }
+  }
+  // 选择“不处理”和“永久禁用”时是数值 0 / -1；冷却输入框即使清空或输入 0 也应留在原位。
+  if (duration != null && duration !== 0 && duration !== -1 && (
+    !/^\d+$/.test(String(duration)) || !Number.isSafeInteger(Number(duration)) || Number(duration) < 1
+  )) {
+    return { field: 'duration', message: '冷却时间应为正整数' };
+  }
+  if (remap != null && (!/^\d+$/.test(String(remap)) || Number(remap) < 100 || Number(remap) > 599)) {
+    return { field: 'remap', message: '映射状态码应为 100 至 599 的整数' };
+  }
+  return null;
+}
+
+export function hasInvalidKeyRules(rules: unknown): boolean {
+  return Array.isArray(rules) && rules.some(rule => getKeyRuleError(rule) !== null);
+}
+
 export function getKeyRuleRetryMode(rule: Pick<KeyRuleConfig, 'retry'>): KeyRuleRetryMode {
   // 修改原因：前端 UI 使用三态按钮，而后端只接受 bool 或缺失。
   // 修改方式：把 true、false、缺失分别映射成 force、disable、default。
@@ -78,7 +112,10 @@ export function sanitizeKeyRuleForSave(rule: KeyRuleConfig): KeyRuleConfig {
 
   if (rule.match && typeof rule.match === 'object') {
     next.match = { ...rule.match };
+    if (typeof next.match.status === 'string') next.match.status = parseKeyRuleStatusInput(next.match.status);
+    delete next.match._keywordDraft;
   }
+  if (typeof next.duration === 'string') next.duration = Number(next.duration);
 
   if (typeof next.retry !== 'boolean') {
     delete next.retry;
@@ -87,7 +124,7 @@ export function sanitizeKeyRuleForSave(rule: KeyRuleConfig): KeyRuleConfig {
   if (next.remap == null || String(next.remap).trim() === '') {
     delete next.remap;
   } else {
-    const remap = Number.parseInt(String(next.remap), 10);
+    const remap = Number(next.remap);
     if (Number.isInteger(remap) && remap >= 100 && remap <= 599) {
       next.remap = remap;
     } else {

@@ -73,7 +73,7 @@ export function keyLabel(index: unknown) {
   return typeof index === 'number' && Number.isSafeInteger(index) && index >= 0 ? `Key #${index + 1}` : '';
 }
 
-type Attempt = { provider: string; key: string; code: number | null; error: string; success: boolean };
+type Attempt = { provider: string; key: string; legacy?: boolean; code: number | null; error: string; success: boolean };
 
 export function attempts(log: LogEntry): Attempt[] | null {
   let path: unknown;
@@ -84,7 +84,8 @@ export function attempts(log: LogEntry): Attempt[] | null {
     if (!hop || typeof hop !== 'object' || Array.isArray(hop)) return null;
     result.push({
       provider: typeof hop.provider === 'string' ? hop.provider : '未知渠道',
-      key: keyLabel(hop.provider_key_index), code: typeof hop.status_code === 'number' ? hop.status_code : null,
+      key: keyLabel(hop.provider_key_index), legacy: !('provider_key_index' in hop),
+      code: typeof hop.status_code === 'number' ? hop.status_code : null,
       error: typeof hop.error === 'string' ? hop.error : '', success: false,
     });
   }
@@ -96,18 +97,25 @@ export function attempts(log: LogEntry): Attempt[] | null {
   return result;
 }
 
+export function statusClass(success: boolean, code?: number | null) {
+  if (success) return 'lg-code';
+  return code != null && code >= 400 && code < 500 ? 'lg-code lg-warn' : 'lg-code lg-bad';
+}
+
 export function metrics(log: LogEntry) {
   const input = log.prompt_tokens ?? 0;
   const output = log.completion_tokens ?? 0;
   const cached = log.cached_tokens ?? 0;
   const seconds = (log.process_time ?? 0) - Math.max(0, log.first_response_time ?? 0);
+  const rate = output > 0 && seconds > 0 ? output / seconds : 0;
   const cost = (input * (log.prompt_price ?? 0) + output * (log.completion_price ?? 0)) / 1_000_000;
   return {
     // 接口统计失败尝试。最终也失败时，其中一次是首次请求。
     retries: Math.max(0, (log.retry_count ?? 0) - (log.success ? 0 : 1)),
     input, output, cached, uncached: Math.max(0, input - cached),
     hitRate: input && cached ? `${(100 * cached / input).toFixed(1)}%` : '',
-    speed: output > 0 && seconds > 0 ? `${(output / seconds).toFixed(1)} t/s` : '—',
+    speed: rate ? `${rate.toFixed(1)} t/s` : '—',
+    speedClass: rate >= 80 ? 'lg-fast' : rate >= 40 ? 'lg-hit' : rate > 0 && rate < 15 ? 'lg-warn' : 'lg-neutral',
     cost: log.success && cost > 0 ? `$${cost.toFixed(cost >= 0.01 ? 4 : 6)}` : '—',
   };
 }

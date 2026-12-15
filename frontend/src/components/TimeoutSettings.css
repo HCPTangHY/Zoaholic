@@ -1,0 +1,32 @@
+.tm-field { min-width: 0; }
+.tm-field .tm-control { --box-r: var(--ctrl-r); --cp-fill: var(--cp-inset); }
+.tm-field .tm-control:focus-within { --cp-stroke: var(--cp-accent); --cp-fill: var(--cp-paper); }
+.tm-field .tm-control:has([aria-invalid=true]) { --cp-stroke: var(--cp-bad); }
+.tm-modes { display: flex; gap: 4px; }
+.tm-field .tm-modes button {
+  flex: 0 1 auto; min-width: 0; min-height: 32px; padding: 4px 8px; font-size: 12px; line-height: 1.5;
+  font-weight: 500; border: 0; background: transparent; border-radius: var(--ctrl-r); color: var(--cp-muted);
+}
+.tm-field .tm-modes button:hover,.tm-field .tm-modes button[aria-checked=true] { color: var(--cp-accent); }
+.tm-field .tm-modes button[aria-checked=true] { font-weight: 600; }
+.tm-field .tm-modes button:focus-visible { outline: none; text-decoration: underline; text-underline-offset: 4px; }
+.tm-control > .channel-plane-body,.tm-single {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 36px;
+  padding: 0 12px; font-size: 12px; color: var(--cp-muted); font-variant-numeric: tabular-nums;
+}
+.tm-control > .channel-plane-body strong { font-size: 14px; font-weight: 500; color: var(--cp-fg); white-space: nowrap; }
+.tm-single { background: var(--cp-inset); border-radius: var(--ctrl-r); border: 1px solid var(--cp-line); }
+.tm-single:focus-within { background: var(--cp-paper); border-color: var(--cp-accent); }
+.tm-single:has([aria-invalid=true]) { border-color: var(--cp-bad); }
+/* 各编辑器的通用输入框样式不应在合并轮廓中再画一层边框。 */
+.tm-field :is(.tm-control,.tm-single) input[type=number]:enabled {
+  flex: 1; width: 0; min-width: 0; min-height: 36px; padding: 4px 0; font-size: 14px;
+  color: var(--cp-fg); border: 0; background: transparent; outline: none; box-shadow: none;
+}
+.tm-rule + .tm-rule { padding-top: 12px; border-top: 1px solid var(--cp-subtle); }
+.tm-rule input[list] { flex: 1; min-width: 0; }
+.tm-field [role=alert] { color: var(--cp-bad); }
+@media (max-width: 767px) {
+  .tm-field .tm-modes button,.tm-control > .channel-plane-body,.tm-single { min-height: 40px; }
+  .tm-field :is(.tm-control,.tm-single) input[type=number]:enabled { font-size: 16px; min-height: 40px; }
+}

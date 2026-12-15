@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { Plus, RefreshCw, Save, Trash2 } from 'lucide-react';
+import { PlaneSelect } from '../components/PlaneSelect';
 import { TimeoutSettings } from '../components/TimeoutSettings';
 import { toastSuccess, toastError, toastWarning } from '../components/Toast';
 import { apiFetch } from '../lib/api';
@@ -39,7 +40,7 @@ const algorithms = [
   ['fixed_priority', '固定优先级', '使用第一个可用渠道'], ['round_robin', '轮询', '按顺序依次使用各渠道'],
   ['weighted_round_robin', '加权轮询', '按渠道权重分配请求'], ['lottery', '抽奖', '按权重随机选择渠道'],
   ['random', '随机', '随机选择可用渠道'], ['smart_round_robin', '智能轮询', '根据历史成功率选择渠道'],
-];
+].map(([value, label, detail]) => ({ value, label, detail }));
 const priceLabels = { prefix: '模型名或前缀', input: '输入', output: '输出', cached: '缓存输入' };
 const priceKeys = Object.keys(priceLabels) as (keyof PriceRow)[];
 const defaultClients = [{ name: 'IdoFront', icon: '🌚', link: 'https://idofront.pages.dev/?baseurl={address}/v1&key={key}' }];
@@ -172,9 +173,9 @@ function SettingsEditor({ data }: { data: SettingsData }) {
       调度与访问: <>
         <div className="sy-heading"><h2>渠道调度</h2></div>
         <div className="sy-grid">
-          <label>全局调度算法<select value={algorithm} onChange={e => update({ SCHEDULING_ALGORITHM: e.target.value })}>
-            {algorithms.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
-          </select><small>{algorithms.find(([key]) => key === algorithm)?.[2]}</small></label>
+          <label>全局调度算法<PlaneSelect label="全局调度算法" value={algorithm} options={algorithms}
+            onChange={value => update({ SCHEDULING_ALGORITHM: value })} />
+            <small>{algorithms.find(item => item.value === algorithm)?.detail}</small></label>
           <label>渠道冷却时间（秒）<input type="number" min="0" value={Number.isNaN(preferences.cooldown_period) ? '' : preferences.cooldown_period ?? 3}
             onChange={e => update({ cooldown_period: e.target.valueAsNumber })} /><small>请求失败后暂停使用该渠道。设为 0 关闭冷却。</small></label>
           <label>全局速率限制<input className="sy-mono" value={preferences.rate_limit ?? '999999/min'}
@@ -230,9 +231,9 @@ function SettingsEditor({ data }: { data: SettingsData }) {
         <div className="sy-grid sy-retention">
           <label>请求体和响应体保留时间（小时）<input type="number" min={0} value={Number.isNaN(preferences.log_raw_data_retention_hours) ? '' : preferences.log_raw_data_retention_hours ?? 24}
             onChange={e => update({ log_raw_data_retention_hours: e.target.valueAsNumber })} /><small>设为 0 时只保留基础日志。</small></label>
-          <label>日志记录保留方式<select value={preferences.log_retention_mode ?? 'keep'} onChange={e => update({ log_retention_mode: e.target.value })}>
-            <option value="keep">永久保留</option><option value="manual">仅手动清理</option><option value="auto_delete">自动删除过期日志</option>
-          </select><small>整条日志和包体分别设置保留时间。</small></label>
+          <label>日志记录保留方式<PlaneSelect label="日志记录保留方式" value={preferences.log_retention_mode ?? 'keep'}
+            options={[{ value: 'keep', label: '永久保留' }, { value: 'manual', label: '仅手动清理' }, { value: 'auto_delete', label: '自动删除过期日志' }]}
+            onChange={value => update({ log_retention_mode: value })} /><small>整条日志和包体分别设置保留时间。</small></label>
           {preferences.log_retention_mode === 'auto_delete' && <>
             <div><label>保留天数<input type="number" min={1} max={3650} value={Number.isNaN(preferences.log_retention_days) ? '' : preferences.log_retention_days ?? 30}
               onChange={e => update({ log_retention_days: e.target.valueAsNumber })} /></label>

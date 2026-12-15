@@ -1,38 +1,49 @@
 import assert from 'node:assert/strict';
 import { Buffer } from 'node:buffer';
+import { readFileSync } from 'node:fs';
 import { fileURLToPath, URL } from 'node:url';
 import { build } from 'esbuild';
 
 // Render the actual component so tests cover field order, default disclosure and safe content.
 const { outputFiles } = await build({
   stdin: {
-    contents: `import { createElement } from 'react';
+    // Collapsed fields do not render their contents. Exercise the body renderer separately in this test bundle.
+    loader: 'tsx',
+    contents: `${readFileSync(new URL('../src/pages/logs/PayloadView.tsx', import.meta.url), 'utf8')}
       import { renderToStaticMarkup } from 'react-dom/server.browser';
-      import { PayloadView, RetryPath } from './PayloadView';
-      export const render = log => renderToStaticMarkup(createElement(PayloadView, {log}));
-      export const retry = log => renderToStaticMarkup(createElement(RetryPath, {log}));`,
+      export const render = log => renderToStaticMarkup(<PayloadView log={log} />);
+      export const retry = log => renderToStaticMarkup(<RetryPath log={log} />);
+      export const body = (data, variant) => renderToStaticMarkup(
+        <Parsed data={data} headers={false} parsed={parsePayload(data, variant)} />);`,
     resolveDir: fileURLToPath(new URL('../src/pages/logs/', import.meta.url)),
   },
   bundle: true, write: false, platform: 'node', format: 'esm', jsx: 'automatic',
   define: { 'process.env.NODE_ENV': '"production"' }, loader: { '.css': 'empty' },
 });
-const { render, retry } = await import(`data:text/javascript;base64,${Buffer.from(outputFiles[0].contents).toString('base64')}`);
-const html = render({
+const { render, retry, body } = await import(`data:text/javascript;base64,${Buffer.from(outputFiles[0].contents).toString('base64')}`);
+const log = {
   request_body: JSON.stringify({ messages: [{ role: 'user', content: '**问题** ![远程图片](https://example.invalid/test)' }] }),
   response_body: JSON.stringify({ choices: [{ message: { content: '## 回答\n\n| a | b |\n|---|---|\n| 1 | 2 |' } }] }),
   request_headers: '{"x-hidden":"closed-header"}', upstream_request_headers: '{}',
   upstream_request_body: '{"model":"hidden-model"}', upstream_response_headers: '{}', upstream_response_body: 'closed-body',
-});
+};
+const html = render(log);
 const buttons = [...html.matchAll(/<button class="lg-handle" aria-expanded="(true|false)"[^>]*>[\s\S]*?<span>([^<]+)<\/span>/g)];
-assert.deepEqual(buttons.map(([, open, label]) => [label, open]), [
-  ['客户端请求体', 'true'], ['客户端响应体', 'true'], ['客户端请求头', 'false'], ['上游请求头', 'false'],
-  ['上游请求体', 'false'], ['上游响应头', 'false'], ['上游响应体', 'false'],
+assert.deepEqual(buttons.map(([, , label]) => label), [
+  '客户端请求头', '客户端请求体', '上游请求头', '上游请求体', '上游响应头', '上游响应体', '客户端响应体',
 ]);
+assert.ok(buttons.every(([, open]) => open === 'false'));
 assert.equal((html.match(/channel-plane-outline/g) || []).length, 7);
-assert.match(html, /<strong>问题<\/strong>/);
-assert.match(html, /<table>/);
-assert.doesNotMatch(html, /closed-header|hidden-model|closed-body|<img|<details/);
+assert.doesNotMatch(html, /lg-inside|问题|回答|closed-header|hidden-model|closed-body|<img|<details/);
 assert.match(render({}), /没有可用/);
-assert.match(render({ request_body: 'incomplete {' }), /incomplete/);
+const request = body(log.request_body, 'request');
+assert.match(request, /<strong>问题<\/strong>/);
+assert.doesNotMatch(request, /<img|example\.invalid/);
+assert.match(body(log.response_body, 'response'), /<table>/);
+assert.match(body('incomplete {', 'request'), /incomplete/);
 const path = retry({ retry_path: '[{"provider":"alpha","status_code":429}]', success: true, provider: 'beta', provider_key_index: 0 });
-assert.match(path, /alpha[\s\S]*Key 未记录[\s\S]*beta[\s\S]*Key #1/);
+assert.match(path, /alpha[\s\S]*旧日志未记录 Key 编号[\s\S]*beta[\s\S]*Key #1/);
+const numbered = retry({ retry_path: '[{"provider":"alpha","provider_key_index":0,"status_code":429},{"provider":"beta","provider_key_index":null}]',
+  success: true, provider: 'gamma', provider_key_index: 1 });
+assert.match(numbered, /alpha[\s\S]*Key #1[\s\S]*beta[\s\S]*无可用 Key 编号[\s\S]*gamma[\s\S]*Key #2/);
+assert.doesNotMatch(numbered, /旧日志/);

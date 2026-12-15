@@ -1,0 +1,240 @@
+/* 高度相对于扣除页头、导航和页脚后的编辑区。内层滚动到边界后交给外层。 */
+.channel-keys [data-key-scroll] {
+  --key-bg: color-mix(in srgb, var(--cp-inset) 54%, var(--cp-paper));
+  --key-label: #a85c00;
+  --key-radius: calc(var(--ctrl-r) + 2px);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  container: keys / inline-size;
+  /* 保留旧浏览器的回退值。按整像素限制高度，避免滚到底时余下不足 1px 的滚动距离。 */
+  max-height: 65cqh;
+  max-height: round(down, 65cqh, 1px);
+  overflow: auto;
+  scrollbar-width: thin;
+  overflow-anchor: none;
+}
+.dark .channel-keys [data-key-scroll] { --key-bg: #232328; --key-label: #fbbf24; }
+.channel-keys [data-key-scroll] > * { margin-block: 0; flex-shrink: 0; }
+.channel-keys .key-rack {
+  position: relative;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(76px, 100%), 1fr));
+  gap: 6px;
+  isolation: isolate;
+  min-width: 0;
+}
+/* ChannelEditor 保留稳定身份的外层节点，卡片和编辑区各自参与同一网格布局。 */
+.channel-keys .key-rack > :has(> .key-dock) { display: contents; }
+.channel-keys .key-union {
+  position: absolute;
+  left: 0;
+  width: 100%;
+  pointer-events: none;
+  z-index: -1;
+  fill: color-mix(in srgb, var(--cp-accent) 7%, var(--cp-paper));
+  stroke: color-mix(in srgb, var(--cp-accent) 66%, var(--cp-line));
+}
+.channel-keys .key-dock { grid-column: 1 / -1; padding: 8px; align-self: start; }
+.channel-keys :is(.key-card, .key-line) {
+  position: relative;
+  min-width: 0;
+  overflow: hidden;
+  isolation: isolate;
+  border-radius: var(--key-radius);
+  background: var(--key-bg);
+  color: var(--cp-fg);
+  box-shadow: inset 0 0 0 1px var(--cp-line);
+  transition: background-color .15s, color .15s, box-shadow .15s;
+}
+.channel-keys .key-card, .channel-keys .key-rack > div.border-dashed {
+  height: 92px;
+  min-width: 0;
+  border-radius: var(--key-radius);
+}
+.channel-keys .key-rack > div.border-dashed {
+  background: var(--key-bg);
+  color: var(--cp-muted);
+  border: 1px dashed var(--cp-line);
+}
+.channel-keys .key-rack > div.border-dashed > button { font-size: 12px; min-height: 28px; }
+.channel-keys .key-card { display: flex; justify-content: center; padding: 9px 4px 8px; }
+.channel-keys .key-card[data-expanded=true] {
+  background: transparent;
+  box-shadow: none;
+  color: var(--cp-accent);
+  border-radius: var(--key-radius) var(--key-radius) 0 0;
+}
+.channel-keys .key-card:is([data-status=off], [data-status=locked]):not([data-expanded=true]),
+.channel-keys .key-line[data-status=off]:not(:focus-within) { opacity: .62; }
+.channel-keys .key-light {
+  position: absolute;
+  right: 7px;
+  top: 7px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  color: #34d399;
+  background: currentColor;
+  box-shadow: 0 0 0 2px var(--cp-paper), 0 0 7px color-mix(in srgb, currentColor 45%, transparent);
+}
+.channel-keys .key-card:not([data-status=ok]) .key-light { color: var(--cp-bad); }
+.channel-keys .key-ring { position: relative; width: 48px; height: 48px; }
+.channel-keys .key-ring-slot {
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  display: grid;
+  place-items: center;
+  pointer-events: none;
+  text-align: center;
+}
+.channel-keys .key-ring-slot > div {
+  max-width: 34px;
+  max-height: 26px;
+  overflow: hidden;
+  padding: 0;
+  font: 600 9px/11px var(--cp-mono);
+  background: none;
+  white-space: normal;
+  text-overflow: ellipsis;
+}
+.channel-keys .key-ring-slot > .cursor-pointer { pointer-events: auto; }
+.channel-keys .key-ring[data-dual=true] .key-ring-slot > div { max-width: 24px; font-size: 8px; line-height: 9px; }
+.channel-keys .key-select {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  justify-content: center;
+  align-items: end;
+  padding: 0 4px 8px;
+  color: inherit;
+  border: none;
+  border-radius: inherit;
+  background: transparent;
+  font: 500 11px/16px var(--cp-mono);
+  scroll-margin-block: 60px 6px;
+}
+.channel-keys .key-select span { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.channel-keys .key-select span + span { flex: none; }
+.channel-keys .key-select[aria-expanded=false]:is(:hover, :focus-visible) { outline: 2px solid var(--cp-accent); outline-offset: -2px; color: var(--cp-accent); }
+.channel-keys .key-select[aria-expanded=true] { font-weight: 650; outline: none; }
+.channel-keys .key-select:focus-visible span { text-decoration: underline; text-underline-offset: 3px; }
+.channel-keys .key-card:is([data-status=locked], [data-status=cool]) .key-select span { color: var(--cp-bad); text-decoration: line-through; }
+.channel-keys .key-card[data-status=cool] .key-ring { margin-top: -4px; }
+.channel-keys .key-timer { font: 600 11px var(--cp-mono); white-space: nowrap; color: var(--cp-bad); pointer-events: none; }
+.channel-keys .key-card .key-timer { position: absolute; top: 51px; }
+.channel-keys :is(.key-fill, .key-cooling-edge, .key-edge) { position: absolute; inset: 0; pointer-events: none; z-index: 1; }
+.channel-keys .key-fill { z-index: -1; }
+.channel-keys .key-cooling-edge { width: 100%; height: 100%; color: var(--cp-bad); }
+.channel-keys .key-cooling-edge rect { width: calc(100% - 2px); height: calc(100% - 2px); transition: stroke-dasharray 1s linear, stroke-dashoffset 1s linear; }
+
+.channel-keys .key-record { min-width: 0; scroll-margin-block: 60px 6px; }
+.channel-keys .key-line { display: flex; align-items: center; height: 38px; gap: 8px; padding: 0 12px; }
+.channel-keys .key-dock .key-line, .channel-keys .key-line[data-status=cool] { background: var(--cp-paper); }
+.channel-keys .key-line:focus-within { box-shadow: inset 0 0 0 1px var(--cp-accent); background: var(--cp-paper); }
+.channel-keys .key-index { width: 16px; text-align: right; font: 12px var(--cp-mono); color: var(--cp-muted); }
+.channel-keys .key-mask { flex: 1; min-width: 0; position: relative; overflow: hidden; }
+.channel-keys .key-line .key-mask input[data-keyvalue], .channel-keys .key-label {
+  font: 14px/20px var(--cp-mono);
+  color: var(--cp-fg);
+  width: 100%;
+  height: 28px;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  border-radius: var(--sub-r);
+  box-shadow: none;
+  background: transparent;
+  outline: none;
+}
+.channel-keys .key-mask .key-label { width: auto; height: auto; color: var(--key-label); font-weight: 600; white-space: nowrap; }
+.channel-keys .key-line:not([data-status=ok]) input[data-keyvalue]:not(:focus) { color: var(--cp-muted); text-decoration: line-through; }
+.channel-keys .key-line[data-status=cool] input[data-keyvalue]:not(:focus) { color: var(--cp-bad); }
+.channel-keys .key-line :is(.key-timer, .key-permanent, .key-recover) { flex: none; font: 600 11px/16px var(--cp-mono); white-space: nowrap; }
+.channel-keys .key-line .key-permanent { color: var(--cp-bad); }
+.channel-keys .key-line .key-recover { padding: 4px 6px; color: var(--cp-ok); border-radius: var(--sub-r); background: color-mix(in srgb, currentColor 12%, transparent); }
+.channel-keys .key-info { display: flex; align-items: center; min-width: 0; max-width: 40%; }
+.channel-keys .key-info:empty { display: none; }
+.channel-keys .key-info > span {
+  display: block;
+  max-width: 100%;
+  padding: 2px 6px;
+  border-radius: var(--sub-r);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font: 600 11px/16px var(--cp-mono);
+}
+.channel-keys .key-info small { display: none; font-size: inherit; }
+.channel-keys .key-info .key-balance { color: var(--cp-muted); background: color-mix(in srgb, currentColor 12%, transparent); }
+.channel-keys .key-info .key-balance[data-tone=green] { color: var(--cp-ok); }
+.channel-keys .key-info .key-balance[data-tone=yellow] { color: var(--key-label); }
+.channel-keys .key-info .key-balance[data-tone=red] { color: var(--cp-bad); }
+.channel-keys :is(.key-actions, .key-note, .key-oauth-actions) { display: flex; align-items: center; gap: 4px; }
+.channel-keys :is(.key-actions, .key-oauth-actions) { flex: none; }
+.channel-keys :is(.key-actions, .key-note, .key-oauth-actions) button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  width: 22px;
+  height: 28px;
+  padding: 0;
+  color: var(--cp-muted);
+  border-radius: var(--sub-r);
+}
+.channel-keys :is(.key-actions, .key-note, .key-oauth-actions) button:hover { background: color-mix(in srgb, currentColor 10%, transparent); }
+.channel-keys :is(.key-actions, .key-note) svg { width: 16px; height: 16px; }
+.channel-keys .key-actions button.plane-switch { width: 28px; }
+.channel-keys .key-actions button:nth-child(2), .channel-keys .key-oauth-actions button:last-child { color: var(--cp-accent); }
+.channel-keys .key-actions button:last-child { color: var(--cp-bad); }
+.channel-keys .key-actions button:disabled { opacity: .45; cursor: not-allowed; }
+.channel-keys .key-oauth-actions button { width: auto; padding-inline: 4px; font-size: 12px; white-space: nowrap; }
+.channel-keys .key-oauth-actions svg { width: 12px; height: 12px; }
+.channel-keys .key-card .key-oauth-actions { position: absolute; top: 6px; z-index: 4; flex-direction: column; gap: 2px; border-radius: var(--ctrl-r); background: var(--key-bg); }
+.channel-keys .key-card .key-oauth-actions button { height: 24px; }
+.channel-keys .key-note { padding: 4px 0 0 32px; }
+.channel-keys .key-note label { display: flex; gap: 4px; align-items: center; flex: 1; min-width: 0; font-size: 12px; white-space: nowrap; color: var(--cp-muted); }
+.channel-keys .key-note input[data-keylabel] { flex: 1; min-width: 0; height: 24px; padding: 0 8px; background: var(--cp-paper); border: 1px solid var(--cp-line); color: var(--key-label); font: 12px var(--cp-mono); border-radius: var(--sub-r); }
+.channel-keys .key-note input[data-keylabel]:focus { border-color: var(--key-label); outline: none; }
+@container keys (max-width: 540px) {
+  .channel-keys .key-line { height: 40px; padding: 0 8px; gap: 4px; }
+  .channel-keys .key-line .key-mask input[data-keyvalue], .channel-keys .key-mask .key-label { font-size: 13px; }
+  .channel-keys .key-note { padding-left: 24px; }
+  .channel-keys .key-note input[data-keylabel] { height: 28px; }
+  .channel-keys .key-actions { gap: 0; }
+  .channel-keys .key-actions button { width: 26px; height: 32px; }
+  .channel-keys .key-balance > span { display: none; }
+  .channel-keys .key-balance small { display: inline; }
+}
+/* 手机端固定四列，展开行仍按实际列数定位。 */
+@container keys (max-width: 430px) {
+  .channel-keys .key-rack { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 4px; }
+  .channel-keys .key-card, .channel-keys .key-rack > div.border-dashed { height: 84px; }
+  .channel-keys .key-card { padding: 4px; }
+  .channel-keys .key-select { padding-bottom: 4px; }
+  .channel-keys .key-card .key-timer {
+    top: 48px;
+    word-spacing: -.5em;
+    max-width: calc(100% - 4px);
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+}
+@container keys (max-width: 400px) {
+  .channel-keys .key-dock { padding: 6px; }
+  .channel-keys .key-dock .key-note { padding-left: 0; }
+  .channel-keys .key-note button { width: 28px; }
+  .channel-keys .key-info { max-width: 25%; }
+  .channel-keys .key-info > span { padding-inline: 4px; }
+  .channel-keys .key-line .key-oauth-actions svg { display: none; }
+}
+@container keys (max-width: 310px) {
+  .channel-keys .key-line { padding: 0 6px; }
+  .channel-keys .key-index { width: 14px; }
+  .channel-keys .key-actions button { width: 24px; }
+  .channel-keys .key-line .key-permanent { display: none; }
+  .channel-keys :is(.key-line, .key-card) .key-timer { font-size: 10px; }
+}

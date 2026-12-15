@@ -2,7 +2,6 @@
 import {
   useCallback,
   useEffect,
-  useMemo,
   useRef,
   useState,
   type ClipboardEvent,
@@ -12,45 +11,48 @@ import {
 } from 'react';
 
 import { apiFetch } from '../../../lib/api';
-import { TIMEOUT_KEYS } from '../../../lib/timeoutSettings';
+import {
+  applyDraftChild, childEditorForm, effectiveSubPreferences, ownSubChannelTimeouts,
+  readHeaders, serializeSubChannelPreferences, writeHeaders,
+} from '../lib/subChannelDraft';
 import { createApiKeyClientId } from '../../../lib/apiKeyClientId';
 import type { EnabledPluginValue } from '../../../lib/pluginEntries';
 import { toastError, toastSuccess, toastWarning, fmtErr } from '../../../components/Toast';
 import { useChannelOAuth } from './useChannelOAuth';
 import type { UseChannelsCoreResult } from './useChannelsCore';
 import type {
-  ApiKeyObj,
   HeaderEntry,
   ProviderFormData,
   SubChannelFormData,
 } from '../types';
 import {
   getAliasMapFromMappings,
-  getDisplayModelName,
   parseProviderModels,
   serializeProviderModels,
 } from '../lib/modelMappings';
 import {
   buildProviderApiPath,
+  parseProviderKey,
   readBooleanPreference,
+  readProviderKeys,
   serializeChannelPreferences,
+  serializeProviderKeys,
   sortProvidersByWeight,
 } from '../utils';
-const TIMEOUT_FIELDS = [...TIMEOUT_KEYS, 'header_timeout'];
 
-export function ownSubChannelTimeouts(merged: Record<string, any>, own: Record<string, any>): Record<string, any> {
-  const next = { ...merged };
-  for (const field of TIMEOUT_FIELDS) {
-    if (Object.prototype.hasOwnProperty.call(own, field)) next[field] = own[field];
-    else delete next[field];
-  }
-  return next;
-}
+export { ownSubChannelTimeouts, serializeSubChannelPreferences };
 
-export function serializeSubChannelPreferences(merged: Record<string, any>, parent: Record<string, any>): Record<string, any> {
-  return Object.fromEntries(Object.entries(merged).filter(([field, value]) =>
-    TIMEOUT_FIELDS.includes(field as typeof TIMEOUT_FIELDS[number]) || JSON.stringify(value) !== JSON.stringify(parent[field])
-  ));
+export type ChannelEditorTab = 'basic' | 'keys' | 'models' | 'routing' | 'advanced';
+
+interface ParentDraft {
+  formData: ProviderFormData;
+  subIdx: number;
+  groupInput: string;
+  modelInput: string;
+  headerEntries: HeaderEntry[];
+  overridesJson: string;
+  statusCodeOverridesJson: string;
+  focusedKeyIdx: number | null;
 }
 
 export interface KeyTestOverride {
@@ -81,6 +83,10 @@ type ChannelModalBodyStyleSnapshot = {
 export interface UseChannelEditorResult {
   isModalOpen: boolean;
   setIsModalOpen: Dispatch<SetStateAction<boolean>>;
+  initialEditorTab: ChannelEditorTab;
+  draftChildIndex: number | null;
+  openDraftChild: (subIdx: number) => void;
+  cancelDraftChild: () => void;
   originalIndex: number | null;
   setOriginalIndex: Dispatch<SetStateAction<number | null>>;
   formData: ProviderFormData | null;
@@ -143,13 +149,12 @@ export interface UseChannelEditorResult {
   rawImportPlaceholder: string | undefined;
   importPlaceholder: string;
   isFetchModelsOpen: boolean;
-  setIsFetchModelsOpen: Dispatch<SetStateAction<boolean>>;
-  fetchedModels: string[];
-  setFetchedModels: Dispatch<SetStateAction<string[]>>;
-  selectedModels: Set<string>;
-  setSelectedModels: Dispatch<SetStateAction<Set<string>>>;
-  modelSearchQuery: string;
-  setModelSearchQuery: Dispatch<SetStateAction<string>>;
+  modelDialog: {
+    owner: ProviderFormData | SubChannelFormData;
+    fetched: string[];
+    trigger: Element | null;
+  } | null;
+  closeModelDialog: () => void;
   allPlugins: UseChannelsCoreResult['allPlugins'];
   channelTypes: UseChannelsCoreResult['channelTypes'];
   globalModelPrice: UseChannelsCoreResult['globalModelPrice'];
@@ -173,7 +178,7 @@ export interface UseChannelEditorResult {
   restoreChannelModalScrollLock: () => void;
   applyChannelModalScrollLock: () => void;
   refreshOAuthAccounts: (opts?: { syncFormKeys?: boolean }) => Promise<void>;
-  openModal: (provider?: any, index?: number | null) => Promise<void>;
+  openModal: (provider?: any, index?: number | null, tab?: ChannelEditorTab) => Promise<void>;
   updateFormData: (field: keyof ProviderFormData, value: any) => void;
   updatePreference: (field: keyof ProviderFormData['preferences'], value: any) => void;
   updateModelPrefix: (value: string) => void;
@@ -195,15 +200,10 @@ export interface UseChannelEditorResult {
   handleGroupInputKeyDown: (event: KeyboardEvent<HTMLInputElement>) => void;
   removeGroup: (groupToRemove: string) => void;
   handleModelInputKeyDown: (event: KeyboardEvent<HTMLInputElement>) => void;
-  openFetchModelsDialog: () => Promise<void>;
-  toggleModelSelect: (model: string) => void;
-  filteredFetchedModels: string[];
-  selectAllVisible: () => void;
-  deselectAllVisible: () => void;
-  confirmFetchModels: () => void;
+  openFetchModelsDialog: (subIdx?: number) => Promise<void>;
+  confirmFetchModels: (next: Pick<ProviderFormData, 'models' | 'mappings'>) => void;
   copyAllModels: () => void;
   getAliasMap: () => Map<string, string>;
-  getModelDisplayName: (model: string) => string;
   formatJsonOnBlur: (value: string, setter: (value: string) => void, fieldName: string) => void;
   handleMappingChange: (idx: number, field: 'from' | 'to', value: string) => void;
   handlePluginSheetUpdate: (payload: { enabled_plugins: EnabledPluginValue[]; preferences_patch: Record<string, any>; preferences_delete: string[] }) => void;
@@ -212,7 +212,7 @@ export interface UseChannelEditorResult {
   handleCopyProvider: (provider: any) => void;
   handleToggleSubChannel: (parentIdx: number, subIdx: number) => Promise<void>;
   handleDeleteSubChannel: (parentIdx: number, subIdx: number) => Promise<void>;
-  openSubChannelEdit: (parentIdx: number, subIdx: number) => Promise<void>;
+  openSubChannelEdit: (parentIdx: number, subIdx: number, tab?: ChannelEditorTab) => Promise<void>;
   buildSubChannelProvider: (parentIdx: number, subIdx: number) => any | null;
   sortByWeight: (list: any[]) => any[];
   handleUpdateWeight: (idx: number, newWeight: number) => Promise<void>;
@@ -255,6 +255,8 @@ export function useChannelEditor(core: UseChannelsCoreResult): UseChannelEditorR
   const [timeoutSettingsValid, setTimeoutSettingsValid] = useState(true);
   const [timeoutEditorVersion, setTimeoutEditorVersion] = useState(0);
   const [timeoutParentPreferences, setTimeoutParentPreferences] = useState<Record<string, any>>();
+  const [initialEditorTab, setInitialEditorTab] = useState<ChannelEditorTab>('basic');
+  const [parentDraft, setParentDraft] = useState<ParentDraft | null>(null);
   const [originalIndex, setOriginalIndex] = useState<number | null>(null);
   const [formData, setFormData] = useState<ProviderFormData | null>(null);
   const channelModalScrollYRef = useRef(0);
@@ -263,6 +265,8 @@ export function useChannelEditor(core: UseChannelsCoreResult): UseChannelEditorR
   const [groupInput, setGroupInput] = useState('');
   const [modelInput, setModelInput] = useState('');
   const [fetchingModels, setFetchingModels] = useState(false);
+  const [modelDialog, setModelDialog] = useState<UseChannelEditorResult['modelDialog']>(null);
+  const modelRequest = useRef<AbortController | null>(null);
   const [copiedModels, setCopiedModels] = useState(false);
   const [showPluginSheet, setShowPluginSheet] = useState(false);
   const [testDialogOpen, setTestDialogOpen] = useState(false);
@@ -276,10 +280,6 @@ export function useChannelEditor(core: UseChannelsCoreResult): UseChannelEditorR
   const [modelDisplayKey, setModelDisplayKey] = useState(0);
   const [analyticsOpen, setAnalyticsOpen] = useState(false);
   const [analyticsProvider, setAnalyticsProvider] = useState('');
-  const [isFetchModelsOpen, setIsFetchModelsOpen] = useState(false);
-  const [fetchedModels, setFetchedModels] = useState<string[]>([]);
-  const [selectedModels, setSelectedModels] = useState<Set<string>>(() => new Set());
-  const [modelSearchQuery, setModelSearchQuery] = useState('');
 
   const oauth = useChannelOAuth({
     // 修改原因：OAuth 状态和账号同步已迁到独立 hook，但其他编辑逻辑仍需要使用 isOAuthEngine 与账号操作。
@@ -292,23 +292,7 @@ export function useChannelEditor(core: UseChannelsCoreResult): UseChannelEditorR
     channelTypes,
     setFocusedKeyIdx,
   });
-  const {
-    oauthAccounts,
-    setOauthAccounts,
-    isOAuthEngine,
-    importModalIdx,
-    setImportModalIdx,
-    importToken,
-    setImportToken,
-    importing,
-    setImporting,
-    oauthManualState,
-    setOauthManualState,
-    manualUrl,
-    setManualUrl,
-    exchanging,
-    setExchanging,
-  } = oauth;
+  const { oauthAccounts, setOauthAccounts, isOAuthEngine } = oauth;
 
   const restoreChannelModalScrollLock = useCallback(() => {
     if (!channelModalBodyStyleRef.current) return;
@@ -352,9 +336,29 @@ export function useChannelEditor(core: UseChannelsCoreResult): UseChannelEditorR
     // 修改方式：调用核心 hook 暴露的 queryAllBalances，并显式传入当前表单、OAuth 标记和账号状态 setter。
     // 目的：保留原并发查询和 OAuth quota 同步逻辑，同时避免把编辑状态放回核心 hook。
     await core.queryAllBalances({ formData, isOAuthEngine, setOauthAccounts }, silent);
-  }, [core, formData, isOAuthEngine]);
+  }, [core, formData, isOAuthEngine, setOauthAccounts]);
 
-  const openModal = async (provider: any = null, index: number | null = null) => {
+  // 切换编辑对象时作废尚未返回的模型列表，避免把旧请求写进新的草稿。
+  const resetModelDialog = () => {
+    modelRequest.current?.abort();
+    setFetchingModels(false);
+    setModelDialog(null);
+  };
+
+  useEffect(() => () => modelRequest.current?.abort(), [isModalOpen]);
+
+  function loadOverrides(preferences: ProviderFormData['preferences']) {
+    const format = (value: unknown) => value == null ? '' : JSON.stringify(value, null, 2);
+    setHeaderEntries(readHeaders(preferences.headers || {}));
+    setOverridesJson(format(preferences.post_body_parameter_overrides));
+    setStatusCodeOverridesJson(format(preferences.status_code_overrides));
+  }
+
+  const openModal = async (provider: any = null, index: number | null = null, tab: ChannelEditorTab = 'basic') => {
+    resetModelDialog();
+    setParentDraft(null);
+    setEditingSubChannel(null);
+    setInitialEditorTab(tab);
     setTimeoutSettingsValid(true);
     setTimeoutEditorVersion(version => version + 1);
     setTimeoutParentPreferences(undefined);
@@ -393,26 +397,9 @@ export function useChannelEditor(core: UseChannelsCoreResult): UseChannelEditorR
       }
 
       const activeProvider = freshProvider;
-      const parseApiKey = (raw: any): ApiKeyObj => {
-        if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
-          const entries = Object.entries(raw);
-          if (entries.length === 1) {
-            const [k, v] = entries[0];
-            const trimmed = String(k).trim();
-            const label = v ? String(v).trim() : undefined;
-            if (trimmed.startsWith('!')) return { _clientId: createApiKeyClientId(), key: trimmed.substring(1), disabled: true, label };
-            return { _clientId: createApiKeyClientId(), key: trimmed, disabled: false, label };
-          }
-        }
-        const trimmed = String(raw).trim();
-        if (trimmed.startsWith('!')) return { _clientId: createApiKeyClientId(), key: trimmed.substring(1), disabled: true };
-        return { _clientId: createApiKeyClientId(), key: trimmed, disabled: false };
-      };
-
-      let parsedKeys: ApiKeyObj[] = [];
-      if (Array.isArray(activeProvider.api)) parsedKeys = activeProvider.api.map(parseApiKey);
-      else if (typeof activeProvider.api === 'string' && activeProvider.api.trim()) parsedKeys = [parseApiKey(activeProvider.api.trim())];
-      else if (Array.isArray(activeProvider.api_keys)) parsedKeys = activeProvider.api_keys.map(parseApiKey);
+      const parsedKeys = readProviderKeys(activeProvider).map(raw => ({
+        _clientId: createApiKeyClientId(), ...parseProviderKey(raw),
+      }));
 
       const rawModels = Array.isArray(activeProvider.model) ? activeProvider.model : Array.isArray(activeProvider.models) ? activeProvider.models : [];
       const { models, mappings } = parseProviderModels(rawModels);
@@ -422,19 +409,8 @@ export function useChannelEditor(core: UseChannelsCoreResult): UseChannelEditorR
       else if (typeof activeProvider.group === 'string' && activeProvider.group.trim()) groups = [activeProvider.group.trim()];
       else if (activeProvider.preferences?.group) groups = [activeProvider.preferences.group.trim()];
 
-      const pHeaders = activeProvider.preferences?.headers || {};
-      const pOverrides = activeProvider.preferences?.post_body_parameter_overrides || {};
-      const entries: HeaderEntry[] = [];
-      Object.entries(pHeaders).forEach(([k, v]) => {
-        if (Array.isArray(v)) v.forEach(item => entries.push({ key: k, value: String(item).trim() }));
-        else entries.push({ key: k, value: String(v).trim() });
-      });
-      setHeaderEntries(entries);
-      setOverridesJson(Object.keys(pOverrides).length > 0 ? JSON.stringify(pOverrides, null, 2) : '');
-      const pStatusCodeOverrides = activeProvider.preferences?.status_code_overrides || {};
-      setStatusCodeOverridesJson(Object.keys(pStatusCodeOverrides).length > 0 ? JSON.stringify(pStatusCodeOverrides, null, 2) : '');
-
       const basePreferences = activeProvider.preferences && typeof activeProvider.preferences === 'object' ? activeProvider.preferences : {};
+      loadOverrides(basePreferences);
       const rawSubChannels = Array.isArray(activeProvider.sub_channels) ? activeProvider.sub_channels : [];
       const subChannels: SubChannelFormData[] = rawSubChannels.map((sub: any) => {
         const subRawModels = Array.isArray(sub.model) ? sub.model : Array.isArray(sub.models) ? sub.models : [];
@@ -480,9 +456,7 @@ export function useChannelEditor(core: UseChannelsCoreResult): UseChannelEditorR
         _copiedFrom: activeProvider._copiedFrom || undefined,
       });
     } else {
-      setHeaderEntries([]);
-      setOverridesJson('');
-      setStatusCodeOverridesJson('');
+      loadOverrides({});
       setFormData({
         provider: '',
         remark: '',
@@ -551,7 +525,7 @@ export function useChannelEditor(core: UseChannelsCoreResult): UseChannelEditorR
     if (!formData) return;
     const keyValue = (formData.api_keys[idx]?.key || '').trim();
     const providerName = formData.provider.trim();
-    if (isOAuthEngine && keyValue && providerName && oauthAccounts[keyValue]) {
+    if (!parentDraft && isOAuthEngine && keyValue && providerName && oauthAccounts[keyValue]) {
       const confirmOAuthDelete = window.confirm(`确定要删除 OAuth 账号 ${keyValue} 吗？\n\n注意：这是即时生效的不可逆操作。删除后 token 将无法恢复，需要重新导入。`);
       if (!confirmOAuthDelete) return;
       try {
@@ -637,73 +611,68 @@ export function useChannelEditor(core: UseChannelsCoreResult): UseChannelEditorR
     return getAliasMapFromMappings(formData?.mappings || []);
   }
 
-  function getModelDisplayName(model: string): string {
-    return getDisplayModelName(model, formData?.mappings || []);
-  }
-
-  const openFetchModelsDialog = async () => {
-    const firstKey = formData?.api_keys.find(k => k.key.trim() && !k.disabled);
-    if (!formData?.base_url || !firstKey) {
+  const openFetchModelsDialog = async (subIdx?: number) => {
+    if (!formData) return;
+    const sub = subIdx === undefined ? null : formData.sub_channels[subIdx];
+    if (subIdx !== undefined && !sub) return;
+    const firstKey = formData.api_keys.find(k => k.key.trim() && !k.disabled);
+    const baseUrl = sub?.base_url || formData.base_url;
+    if (!baseUrl || !firstKey) {
       toastWarning('请先填写 Base URL 和至少一个启用的 API Key');
       return;
     }
+    modelRequest.current?.abort();
+    const request = new AbortController();
+    modelRequest.current = request;
+    const trigger = document.activeElement;
     setFetchingModels(true);
-    setModelSearchQuery('');
     try {
+      const current = currentPreferences(formData);
+      const preferences = sub ? effectiveSubPreferences(current, sub.preferences) : current;
       const res = await apiFetch('/v1/channels/fetch_models', {
         method: 'POST',
+        signal: request.signal,
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-        body: JSON.stringify({ engine: formData.engine, base_url: formData.base_url, api_key: firstKey.key, preferences: formData.preferences }),
+        body: JSON.stringify({ engine: sub?.engine || formData.engine, base_url: baseUrl, api_key: firstKey.key, preferences }),
       });
+      if (request.signal.aborted) return;
       if (!res.ok) {
         const err = await res.json().catch(() => ({}));
         toastError(err, '获取模型失败');
         return;
       }
-      const data = (await res.json()) as any;
-      const rawModels: unknown[] = Array.isArray(data) ? data : Array.isArray(data?.models) ? data.models : Array.isArray(data?.data) ? data.data.map((m: any) => m?.id) : [];
-      const uniqueModels = Array.from(new Set(rawModels.map(m => String(m)).filter(Boolean)));
+      const data = await res.json();
+      if (request.signal.aborted) return;
+      const items: unknown = Array.isArray(data) ? data : data?.models ?? data?.data;
+      const ids = Array.isArray(items) ? items.map(item => typeof item === 'string' ? item : item?.id) : [];
+      const uniqueModels = [...new Set<string>(ids.filter(id => typeof id === 'string').map(id => id.trim()).filter(Boolean))];
       if (uniqueModels.length === 0) {
         toastError('未获取到任何模型');
         return;
       }
-      setFetchedModels(uniqueModels);
-      const existing = new Set(formData.models);
-      setSelectedModels(new Set(uniqueModels.filter(m => existing.has(m))));
-      setIsFetchModelsOpen(true);
+      setModelDialog({ owner: sub ?? formData, fetched: uniqueModels, trigger });
     } catch (err: any) {
-      toastError(`获取模型失败: ${err?.message || (typeof err === 'object' ? JSON.stringify(err) : String(err))}`);
+      if (!request.signal.aborted) toastError(`获取模型失败: ${err?.message || String(err)}`);
     } finally {
-      setFetchingModels(false);
+      if (!request.signal.aborted) setFetchingModels(false);
     }
   };
 
-  const toggleModelSelect = (model: string) => {
-    const newSet = new Set(selectedModels);
-    if (newSet.has(model)) newSet.delete(model);
-    else newSet.add(model);
-    setSelectedModels(newSet);
-  };
-
-  const filteredFetchedModels = useMemo(() => fetchedModels.filter(m => {
-    if (!modelSearchQuery) return true;
-    const q = modelSearchQuery.toLowerCase();
-    const display = getModelDisplayName(m);
-    return m.toLowerCase().includes(q) || display.toLowerCase().includes(q);
-  }), [fetchedModels, modelSearchQuery, formData?.mappings]);
-
-  const selectAllVisible = () => setSelectedModels(new Set(filteredFetchedModels));
-
-  const deselectAllVisible = () => {
-    const visible = new Set(filteredFetchedModels);
-    const newSet = new Set(selectedModels);
-    visible.forEach(m => newSet.delete(m));
-    setSelectedModels(newSet);
-  };
-
-  const confirmFetchModels = () => {
-    updateFormData('models', Array.from(selectedModels));
-    setIsFetchModelsOpen(false);
+  const confirmFetchModels: UseChannelEditorResult['confirmFetchModels'] = next => {
+    if (!formData || !modelDialog) return;
+    const { owner } = modelDialog;
+    // 折叠会重建子渠道对象。核对请求发起时的模型和映射，避免覆盖新草稿或相邻子渠道。
+    const main = 'provider' in owner;
+    const target = main ? formData : formData.sub_channels.find(sub => sub.models === owner.models);
+    if (!target || target.models !== owner.models || target.mappings !== owner.mappings ||
+        target.engine !== owner.engine || target.base_url !== owner.base_url) {
+      toastWarning('渠道或模型配置已变更，请重新获取模型');
+    } else if (main) {
+      setFormData(prev => prev && { ...prev, ...next });
+    } else {
+      updateFormData('sub_channels', formData.sub_channels.map(sub => sub === target ? { ...sub, ...next } : sub));
+    }
+    resetModelDialog();
   };
 
   const copyAllModels = () => {
@@ -843,7 +812,59 @@ export function useChannelEditor(core: UseChannelsCoreResult): UseChannelEditorR
     }
   };
 
-  const openSubChannelEdit = async (parentIdx: number, subIdx: number) => {
+  // 表单控件中的请求头、JSON 可能尚未保存，子渠道应使用当前值而非打开页面时的旧值。
+  function currentPreferences(parent: ProviderFormData) {
+    const read = (text: string) => {
+      try { return text.trim() ? JSON.parse(text) : undefined; }
+      catch { return undefined; } // 未完成的父输入仍保留原文，由主渠道保存时校验。
+    };
+    return {
+      ...parent.preferences,
+      headers: writeHeaders(headerEntries),
+      post_body_parameter_overrides: read(overridesJson),
+      status_code_overrides: read(statusCodeOverridesJson),
+    };
+  }
+
+  const openDraftChild = (subIdx: number) => {
+    if (!formData || editingSubChannel || !formData.sub_channels[subIdx]) return;
+    if (!timeoutSettingsValid) { toastWarning('请先完成超时与心跳配置'); return; }
+    const preferences = currentPreferences(formData);
+    const child = childEditorForm({ ...formData, preferences }, formData.sub_channels[subIdx]);
+    resetModelDialog();
+    setParentDraft({ formData, subIdx, groupInput, modelInput, headerEntries, overridesJson, statusCodeOverridesJson, focusedKeyIdx });
+    setEditingSubChannel({ parentIdx: originalIndex ?? -1, subIdx });
+    setTimeoutParentPreferences(preferences);
+    setTimeoutEditorVersion(version => version + 1);
+    setInitialEditorTab('basic');
+    setShowPluginSheet(false);
+    setFocusedKeyIdx(null);
+    setGroupInput('');
+    setModelInput(formData.sub_channels[subIdx]._modelInput ?? '');
+    loadOverrides(child.preferences);
+    setFormData(child);
+  };
+
+  function returnToParent(applied?: ProviderFormData) {
+    if (!parentDraft) return;
+    resetModelDialog();
+    setFormData(applied ?? parentDraft.formData);
+    setGroupInput(parentDraft.groupInput);
+    setModelInput(parentDraft.modelInput);
+    setHeaderEntries(parentDraft.headerEntries);
+    setOverridesJson(parentDraft.overridesJson);
+    setStatusCodeOverridesJson(parentDraft.statusCodeOverridesJson);
+    setFocusedKeyIdx(parentDraft.focusedKeyIdx);
+    setShowPluginSheet(false);
+    setTimeoutSettingsValid(true);
+    setTimeoutParentPreferences(undefined);
+    setTimeoutEditorVersion(version => version + 1);
+    setInitialEditorTab('routing');
+    setEditingSubChannel(null);
+    setParentDraft(null);
+  }
+
+  const openSubChannelEdit = async (parentIdx: number, subIdx: number, tab: ChannelEditorTab = 'basic') => {
     const parent = providers[parentIdx];
     const providerId = String(parent?.provider || '').trim();
     if (!parent || !providerId) {
@@ -868,7 +889,6 @@ export function useChannelEditor(core: UseChannelsCoreResult): UseChannelEditorR
       toastError('编辑失败：子渠道不存在或已被删除');
       return;
     }
-    setEditingSubChannel({ parentIdx, subIdx });
     await openModal({
       provider: `${freshParent.provider}:${sub.engine || 'sub'}`,
       engine: sub.engine || '',
@@ -882,7 +902,8 @@ export function useChannelEditor(core: UseChannelsCoreResult): UseChannelEditorR
       groups: freshParent.groups || ['default'],
       preferences: ownSubChannelTimeouts({ ...(freshParent.preferences || {}), ...(sub.preferences || {}) }, sub.preferences || {}),
       sub_channels: [],
-    }, null);
+    }, null, tab);
+    setEditingSubChannel({ parentIdx, subIdx });
     setTimeoutParentPreferences(freshParent.preferences || {});
   };
 
@@ -952,31 +973,12 @@ export function useChannelEditor(core: UseChannelsCoreResult): UseChannelEditorR
 
   const buildProviderSnapshotForTest = (): any => {
     if (!formData || !timeoutSettingsValid) return null;
-    const serializedKeys: (string | Record<string, string>)[] = formData.api_keys
-      .map(k => {
-        const raw = k.disabled ? `!${k.key.trim()}` : k.key.trim();
-        if (!raw) return null;
-        if (k.label) return { [raw]: k.label } as Record<string, string>;
-        return raw;
-      })
-      .filter((x): x is string | Record<string, string> => x !== null);
-    const finalApi = serializedKeys.length === 0 ? '' : serializedKeys.length === 1 ? serializedKeys[0] : serializedKeys;
+    const finalApi = serializeProviderKeys(formData.api_keys);
     const finalModels = serializeProviderModels(formData.models, formData.mappings);
-    let headersObj: any = undefined;
-    let overridesObj: any = undefined;
-    try {
-      const h = headerEntries.reduce((acc: Record<string, string>, e) => {
-        if (e.key.trim()) acc[e.key.trim()] = e.value.trim();
-        return acc;
-      }, {});
-      if (Object.keys(h).length > 0) headersObj = h;
-    } catch { /* ignore */ }
-    try { if (overridesJson.trim()) overridesObj = JSON.parse(overridesJson); } catch { /* ignore */ }
-    let statusCodeOverridesObj: Record<string, number> | undefined = undefined;
-    try { if (statusCodeOverridesJson.trim()) statusCodeOverridesObj = JSON.parse(statusCodeOverridesJson); } catch { /* ignore */ }
     const normalizedPoolSharing = formData.model_prefix.trim() ? !!formData.preferences.pool_sharing : false;
-    // Test snapshots represent a runtime channel; persisted sub-channel fields remain raw.
-    const testPreferences = editingSubChannel ? { ...timeoutParentPreferences, ...formData.preferences } : formData.preferences;
+    // 测试快照使用继承后的生效值，保存时再按子渠道实际覆盖的字段写入。
+    const current = currentPreferences(formData);
+    const testPreferences = editingSubChannel ? { ...timeoutParentPreferences, ...current } : current;
     const serializedPreferences = serializeChannelPreferences(testPreferences);
     return {
       provider: formData.provider,
@@ -989,13 +991,7 @@ export function useChannelEditor(core: UseChannelsCoreResult): UseChannelEditorR
       engine: formData.engine || undefined,
       enabled: formData.enabled,
       groups: formData.groups,
-      preferences: {
-        ...serializedPreferences,
-        pool_sharing: normalizedPoolSharing,
-        headers: headersObj,
-        post_body_parameter_overrides: overridesObj,
-        status_code_overrides: statusCodeOverridesObj,
-      },
+      preferences: { ...serializedPreferences, pool_sharing: normalizedPoolSharing },
       sub_channels: formData.sub_channels.filter(sub => sub.engine).map(sub => {
         const subModels = serializeProviderModels(sub.models, sub.mappings);
         return { engine: sub.engine, model: subModels.length > 0 ? subModels : undefined };
@@ -1029,15 +1025,7 @@ export function useChannelEditor(core: UseChannelsCoreResult): UseChannelEditorR
       toastWarning('渠道名称为必填项');
       return;
     }
-    const serializedKeys: (string | Record<string, string>)[] = formData.api_keys
-      .map(k => {
-        const raw = k.disabled ? `!${k.key.trim()}` : k.key.trim();
-        if (!raw) return null;
-        if (k.label) return { [raw]: k.label } as Record<string, string>;
-        return raw;
-      })
-      .filter((x): x is string | Record<string, string> => x !== null);
-    const finalApi = serializedKeys.length === 0 ? '' : serializedKeys.length === 1 ? serializedKeys[0] : serializedKeys;
+    const finalApi = serializeProviderKeys(formData.api_keys);
     const finalModels = serializeProviderModels(formData.models, formData.mappings);
 
     let overridesObj: any;
@@ -1050,17 +1038,7 @@ export function useChannelEditor(core: UseChannelsCoreResult): UseChannelEditorR
       toastWarning('错误码映射 JSON 格式错误');
       return;
     }
-    const headersObj: Record<string, string | string[]> | undefined = headerEntries.some(e => e.key.trim())
-      ? headerEntries.reduce((acc, e) => {
-          const k = e.key.trim(), v = e.value.trim();
-          if (!k) return acc;
-          if (acc[k]) {
-            const prev = acc[k];
-            acc[k] = Array.isArray(prev) ? [...prev, v] : [prev, v];
-          } else acc[k] = v;
-          return acc;
-        }, {} as Record<string, string | string[]>)
-      : undefined;
+    const headersObj = writeHeaders(headerEntries);
 
     let cleanedModelPrice = formData.preferences.model_price;
     if (cleanedModelPrice && typeof cleanedModelPrice === 'object') {
@@ -1117,6 +1095,17 @@ export function useChannelEditor(core: UseChannelsCoreResult): UseChannelEditorR
       sub_channels: serializedSubChannels.length > 0 ? serializedSubChannels : undefined,
     };
 
+    // 只有从列表进入的编辑器能发起保存请求。嵌套编辑只更新内存中的父草稿。
+    if (parentDraft) {
+      if (!formData.engine) { toastWarning('请选择子渠道引擎'); return; }
+      const { formData: parent, subIdx } = parentDraft;
+      const preferences = serializeSubChannelPreferences(
+        targetProvider.preferences, serializeChannelPreferences(timeoutParentPreferences || {}), parent.sub_channels[subIdx].preferences,
+      );
+      returnToParent(applyDraftChild(parent, subIdx, formData, preferences, modelInput));
+      return;
+    }
+
     let newProviders: any[] | null = null;
     let providerSavePath = '/v1/providers';
     let providerSaveMethod: 'POST' | 'PUT' = 'POST';
@@ -1130,8 +1119,7 @@ export function useChannelEditor(core: UseChannelsCoreResult): UseChannelEditorR
         return;
       }
       const parentPrefs = parent.preferences || {};
-      const mergedPrefs = { ...serializedPreferences, pool_sharing: normalizedPoolSharing, model_price: cleanedModelPrice, headers: headersObj, post_body_parameter_overrides: overridesObj, status_code_overrides: statusCodeOverridesObj };
-      const subPrefs = serializeSubChannelPreferences(mergedPrefs, parentPrefs);
+      const subPrefs = serializeSubChannelPreferences(targetProvider.preferences, parentPrefs, parent.sub_channels?.[subIdx]?.preferences);
       const subObj: any = { engine: formData.engine, model: finalModels.length > 0 ? finalModels : undefined, enabled: formData.enabled };
       if (formData.base_url && formData.base_url !== (parent.base_url || '')) subObj.base_url = formData.base_url;
       if (formData.token_url && formData.token_url !== (parent.token_url || '')) subObj.token_url = formData.token_url;
@@ -1185,6 +1173,8 @@ export function useChannelEditor(core: UseChannelsCoreResult): UseChannelEditorR
   return {
     ...oauth,
     isModalOpen, setIsModalOpen,
+    initialEditorTab, openDraftChild, cancelDraftChild: () => returnToParent(),
+    draftChildIndex: parentDraft?.subIdx ?? null,
     originalIndex, setOriginalIndex,
     formData, setFormData,
     channelModalScrollYRef,
@@ -1206,10 +1196,7 @@ export function useChannelEditor(core: UseChannelsCoreResult): UseChannelEditorR
     modelDisplayKey, setModelDisplayKey,
     analyticsOpen, setAnalyticsOpen,
     analyticsProvider, setAnalyticsProvider,
-    isFetchModelsOpen, setIsFetchModelsOpen,
-    fetchedModels, setFetchedModels,
-    selectedModels, setSelectedModels,
-    modelSearchQuery, setModelSearchQuery,
+    isFetchModelsOpen: modelDialog !== null, modelDialog, closeModelDialog: resetModelDialog,
     allPlugins,
     channelTypes,
     globalModelPrice,
@@ -1242,15 +1229,9 @@ export function useChannelEditor(core: UseChannelsCoreResult): UseChannelEditorR
     handleGroupInputKeyDown,
     removeGroup,
     handleModelInputKeyDown,
-    openFetchModelsDialog,
-    toggleModelSelect,
-    filteredFetchedModels,
-    selectAllVisible,
-    deselectAllVisible,
-    confirmFetchModels,
+    openFetchModelsDialog, confirmFetchModels,
     copyAllModels,
     getAliasMap,
-    getModelDisplayName,
     formatJsonOnBlur,
     handleMappingChange,
     handlePluginSheetUpdate,

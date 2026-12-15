@@ -2,13 +2,13 @@ import { useRef, useState } from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
 import { AlertCircle, CheckCircle2, ChevronRight, Copy, Loader2, Power, X } from 'lucide-react';
 import { apiFetch } from '../../../lib/api';
+import { PlaneSelect } from '../../../components/PlaneSelect';
 import { fmtErr } from '../../../components/Toast';
 import { buildProviderApiPath } from '../utils';
 import { COOLING_FIELDS, executeProviderBatch, type BatchProvider, type ProviderBatchAction } from '../lib/batchProviders';
 
 const buttonClass = 'inline-flex items-center justify-center gap-2 rounded-lg border border-border bg-background px-3 py-2 text-sm font-medium transition-all duration-150 hover:bg-muted active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary disabled:pointer-events-none disabled:opacity-50';
 const primaryClass = `${buttonClass} border-transparent bg-primary text-primary-foreground hover:bg-primary/90`;
-const selectClass = 'mt-2 block w-full rounded-lg border border-border bg-background px-3 py-2 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary disabled:opacity-50';
 
 type Props = {
   providers: BatchProvider[];
@@ -101,17 +101,17 @@ export function ProviderBatchActions({ providers, selectedNames, token, refresh,
   const title = report ? '操作结果' : kind === 'copy' ? '复制配置' : kind === 'enable' ? '启用渠道' : '停用渠道';
 
   return <>
-    <div className={selectedNames.length ? 'flex flex-wrap items-center gap-2' : 'hidden'}>
-      <button type="button" disabled={busy} onClick={event => start('enable', event.currentTarget)} className={buttonClass}><Power className="h-4 w-4" aria-hidden="true" />启用</button>
-      <button type="button" disabled={busy} onClick={event => start('disable', event.currentTarget)} className={buttonClass}>停用</button>
-      <button type="button" disabled={busy} onClick={event => start('copy', event.currentTarget)} className={buttonClass}><Copy className="h-4 w-4" aria-hidden="true" />复制配置</button>
+    <div className="provider-batch-actions">
+      <button type="button" disabled={busy || !selectedNames.length} onClick={event => start('enable', event.currentTarget)}><Power aria-hidden="true" />启用</button>
+      <button type="button" disabled={busy || !selectedNames.length} onClick={event => start('disable', event.currentTarget)}>停用</button>
+      <button type="button" disabled={busy || !selectedNames.length} onClick={event => start('copy', event.currentTarget)}><Copy aria-hidden="true" />复制配置</button>
     </div>
     <Dialog.Root open={open} onOpenChange={value => { if (!activeOperation.current) setOpen(value); }}>
       <Dialog.Portal>
         <Dialog.Overlay className="fixed inset-0 z-[60] bg-black/50 backdrop-blur-sm" />
         <Dialog.Content onEscapeKeyDown={event => { if (activeOperation.current) event.preventDefault(); }} onPointerDownOutside={event => { if (activeOperation.current) event.preventDefault(); }} onCloseAutoFocus={event => {
           event.preventDefault();
-          if (triggerRef.current?.isConnected && triggerRef.current.getClientRects().length) triggerRef.current.focus();
+          if (triggerRef.current?.isConnected && !triggerRef.current.disabled && triggerRef.current.getClientRects().length) triggerRef.current.focus();
           else document.getElementById('provider-selection-toggle')?.focus();
         }} className="fixed left-1/2 top-1/2 z-[70] flex max-h-[90dvh] w-[calc(100%_-_2rem)] max-w-lg -translate-x-1/2 -translate-y-1/2 flex-col overflow-hidden rounded-2xl border border-border bg-background shadow-2xl">
           <header className="border-b border-border p-4 sm:p-6">
@@ -138,9 +138,17 @@ export function ProviderBatchActions({ providers, selectedNames, token, refresh,
               <TargetList names={preview.names} />
               <p className="text-xs leading-relaxed text-muted-foreground">逐个保存，不支持整批回滚。请勿同时编辑这些渠道。{preview.action.kind === 'copy' && preview.action.cooling ? '源中未配置的冷却兼容设置会从目标移除。' : ''}</p>
             </> : <>
-              <label className="block text-sm font-medium">源渠道<select disabled={busy} value={sourceName} onChange={event => setSourceName(event.target.value)} className={selectClass}><option value="">请选择渠道</option>{providers.map(provider => <option key={provider.provider} value={provider.provider}>{provider.provider}</option>)}</select></label>
+              <label className="grid gap-2 text-sm font-medium">源渠道
+                <PlaneSelect label="源渠道" searchable disabled={busy} value={sourceName} onChange={setSourceName}
+                  options={[{ value: '', label: '请选择渠道' }, ...providers.map(provider => provider.provider)]} />
+              </label>
               <label className="flex cursor-pointer items-start gap-3 rounded-xl border border-border p-4"><input type="checkbox" disabled={busy} checked={cooling} onChange={event => setCooling(event.target.checked)} className="mt-1 h-4 w-4 shrink-0 accent-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary" /><span><span className="text-sm font-medium">冷却与 Key Rules</span><span className="mt-1 block text-xs leading-relaxed text-muted-foreground">包含冷却时间、自动停用、重试及状态码规则。</span></span></label>
-              <label className="block text-sm font-medium">模型列表<select disabled={busy} value={models} onChange={event => setModels(event.target.value as typeof models)} className={selectClass}><option value="none">不修改</option><option value="merge">合并模型</option><option value="replace">替换模型</option></select></label>
+              <label className="grid gap-2 text-sm font-medium">模型列表
+                <PlaneSelect label="模型列表" disabled={busy} value={models} onChange={value => setModels(value as typeof models)}
+                  options={[
+                    { value: 'none', label: '不修改' }, { value: 'merge', label: '合并模型' }, { value: 'replace', label: '替换模型' },
+                  ]} />
+              </label>
               <p className="text-xs leading-relaxed text-muted-foreground">已选 {targets.length} 个渠道。源渠道不会作为复制目标。</p>
             </>}
           </div>

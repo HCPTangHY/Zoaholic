@@ -1,17 +1,11 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { ChevronDown, ChevronRight, ChevronUp, Puzzle, Settings2, X } from 'lucide-react';
 import { apiFetch } from '../lib/api';
 import { buildEnabledPluginValue, parseEnabledPluginValue, type EnabledPluginValue } from '../lib/pluginEntries';
-import { toastSuccess, toastError, toastWarning, fmtErr } from '../components/Toast';
+import { PlaneUnion } from '../pages/channels/components/PlaneUnion';
 import { PluginParamsForm, type ParamSchema } from './PluginParamsForm';
-import { 
-  Puzzle, 
-  Settings2, 
-  ChevronDown, 
-  ChevronRight, 
-  Check, 
-  X,
-  ArrowLeft,
-} from 'lucide-react';
+import { PlaneSelect } from './PlaneSelect';
+import './InterceptorSheet.css';
 
 interface PluginOption {
   plugin_name: string;
@@ -38,23 +32,26 @@ interface PluginOption {
   };
 }
 
+type ProviderConfig = NonNullable<NonNullable<PluginOption['metadata']>['provider_config']>;
+type InterceptorTab = 'all' | 'channel_inbound' | 'request' | 'response' | 'channel_outbound' | 'key_outbound';
+
 interface InterceptorSheetProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   allPlugins: PluginOption[];
-  enabledPlugins: EnabledPluginValue[]; // ["pluginA:config", { name: "pluginA", params: {...} }]
+  enabledPlugins: EnabledPluginValue[];
   providerPreferences: Record<string, unknown>;
   title?: string;
   description?: string;
   returnLabel?: string;
+  channelName?: string;
+  initialStage?: InterceptorTab;
+  inherited?: boolean;
+  onRestoreInheritance?: () => void;
+  onValidityChange?: (valid: boolean) => void;
   onUpdate: (payload: { enabled_plugins: EnabledPluginValue[]; preferences_patch: Record<string, unknown>; preferences_delete: string[] }) => void;
 }
 
-type InterceptorTab = 'all' | 'channel_inbound' | 'request' | 'response' | 'channel_outbound' | 'key_outbound';
-
-// 修改原因：插件数量增多后，需要按请求或响应拦截方向快速缩小列表。
-// 修改方式：用固定配置驱动小型 pill Tab，加入新增的渠道入站、渠道出站和 Key 出站阶段。
-// 目的：让完整配置面板也能按新阶段筛选插件。
 const INTERCEPTOR_TABS: Array<{ value: InterceptorTab; label: string }> = [
   { value: 'all', label: '全部' },
   { value: 'channel_inbound', label: '渠道入站' },
@@ -64,504 +61,271 @@ const INTERCEPTOR_TABS: Array<{ value: InterceptorTab; label: string }> = [
   { value: 'key_outbound', label: 'Key 出站' },
 ];
 
-export function InterceptorSheet({
-  open,
-  onOpenChange,
-  allPlugins,
-  enabledPlugins,
-  providerPreferences,
-  title = '插件配置',
-  description = '勾选要在本渠道启用的插件拦截器。可为每个插件配置参数（格式：plugin:options）。',
-  returnLabel = '返回编辑',
-  onUpdate,
+function formatConfig(meta: ProviderConfig, value: unknown) {
+  if (value == null) return '';
+  return meta.type === 'text' ? String(value) : JSON.stringify(value, null, 2);
+}
+
+// 只提交本次编辑过的字段。未加载的插件、继承值和其他偏好保持原样。
+type ProviderDraft = { meta: ProviderConfig; text: string };
+function configChanges(drafts: Map<string, ProviderDraft>) {
+  const preferences_patch: Record<string, unknown> = {};
+  const preferences_delete: string[] = [];
+  const errors = new Set<string>();
+  for (const { meta, text } of drafts.values()) {
+    const t = text.trim();
+    if (!t) preferences_delete.push(meta.key);
+    else if (meta.type === 'text') preferences_patch[meta.key] = text;
+    else {
+      try { preferences_patch[meta.key] = JSON.parse(t); }
+      catch { errors.add(meta.key); }
+    }
+  }
+  return { preferences_patch, preferences_delete, errors };
+}
+
+// 关闭时卸载本次面板，避免重新打开时残留筛选、JSON 草稿或隐藏的可聚焦元素。
+export function InterceptorSheet(props: InterceptorSheetProps) {
+  return props.open ? <PluginShelf {...props} /> : null;
+}
+
+function PluginShelf({
+  onOpenChange, allPlugins, enabledPlugins, providerPreferences, onUpdate,
+  title = '插件配置', description, returnLabel = '返回编辑', channelName,
+  initialStage = 'all', inherited, onRestoreInheritance, onValidityChange,
 }: InterceptorSheetProps) {
-  // 自行获取插件列表，防止父组件传入的 allPlugins 因 403 等原因为空
-  const [localPlugins, setLocalPlugins] = useState<PluginOption[]>(allPlugins);
-
-  // 优先使用自行获取的 localPlugins，回退到父组件传入的 allPlugins
+  // 渠道侧栏与流水线直接共用表单；API Key 管理页保留原有的显式保存和取消。
+  const live = channelName !== undefined;
+  const [pending, setPending] = useState(enabledPlugins);
+  const entries = live ? enabledPlugins : pending;
+  const selected = useMemo(() => {
+    const result = new Map<string, { index: number; options: string }>();
+    entries.forEach((entry, index) => {
+      const { name, opts } = parseEnabledPluginValue(entry);
+      if (name && !result.has(name)) result.set(name, { index, options: opts ?? '' });
+    });
+    return result;
+  }, [entries]);
+  const [localPlugins, setLocalPlugins] = useState<PluginOption[]>([]);
   const effectivePlugins = localPlugins.length > 0 ? localPlugins : allPlugins;
-
-  // Parsing helpers
-  const parseEntry = (entry: EnabledPluginValue) => {
-    const parsed = parseEnabledPluginValue(entry);
-    return { name: parsed.name.trim(), options: (parsed.opts || '').trim() };
-  };
-
-  // State
-  const [selected, setSelected] = useState<Map<string, string>>(new Map());
-  const [expanded, setExpanded] = useState<Set<string>>(new Set());
-  const [providerConfigText, setProviderConfigText] = useState<Map<string, string>>(new Map());
-  const [activeTab, setActiveTab] = useState<InterceptorTab>('all');
+  const [activeTab, setActiveTab] = useState<InterceptorTab>(initialStage);
   const [searchQuery, setSearchQuery] = useState('');
-
+  const [expanded, setExpanded] = useState('');
+  const [providerConfigText, setProviderConfigText] = useState(() => new Map<string, ProviderDraft>());
+  const changes = useMemo(() => configChanges(providerConfigText), [providerConfigText]);
+  const valid = !changes.errors.size;
+  const closeButton = useRef<HTMLButtonElement>(null);
+  const list = useRef<HTMLDivElement>(null);
   const normalizedSearch = searchQuery.trim().toLowerCase();
 
-  // 修改原因：原列表只能展示全部插件，插件变多后定位请求或响应插件成本较高。
-  // 修改方式：先按 Tab 过滤，再按插件名和描述做实时模糊搜索。
-  // 目的：让后续排序和渲染都基于用户当前看到的插件集合。
+  useEffect(() => {
+    const previous = document.activeElement;
+    closeButton.current?.focus({ preventScroll: true });
+    const controller = new AbortController();
+    // 渠道列表可能没有插件数据；接口刷新不得覆盖正在编辑的选项。
+    apiFetch('/v1/plugins/interceptors', { signal: controller.signal })
+      .then(res => res.ok ? res.json() : null)
+      .then(data => {
+        if (!controller.signal.aborted && data?.interceptor_plugins?.length) setLocalPlugins(data.interceptor_plugins);
+      })
+      .catch(() => { /* 继续使用父表单的插件列表 */ });
+    return () => {
+      controller.abort();
+      if (previous instanceof HTMLElement && previous.isConnected) previous.focus({ preventScroll: true });
+    };
+  }, []);
+
+  useEffect(() => { onValidityChange?.(valid); }, [onValidityChange, valid]);
+  useEffect(() => () => onValidityChange?.(true), [onValidityChange]);
+
   const filteredPlugins = useMemo(() => {
     return effectivePlugins.filter(plugin => {
-      const hasChannelInbound = (plugin.channel_inbound_interceptors?.length ?? 0) > 0;
-      const hasRequest = (plugin.request_interceptors?.length ?? 0) > 0;
-      const hasResponse = (plugin.response_interceptors?.length ?? 0) > 0;
-      const hasChannelOutbound = (plugin.channel_outbound_interceptors?.length ?? 0) > 0;
-      const hasKeyOutbound = (plugin.key_outbound_interceptors?.length ?? 0) > 0;
-
-      if (activeTab === 'channel_inbound' && !hasChannelInbound) return false;
-      if (activeTab === 'request' && !hasRequest) return false;
-      if (activeTab === 'response' && !hasResponse) return false;
-      if (activeTab === 'channel_outbound' && !hasChannelOutbound) return false;
-      if (activeTab === 'key_outbound' && !hasKeyOutbound) return false;
+      if (activeTab === 'channel_inbound' && !plugin.channel_inbound_interceptors?.length) return false;
+      if (activeTab === 'request' && !plugin.request_interceptors?.length) return false;
+      if (activeTab === 'response' && !plugin.response_interceptors?.length) return false;
+      if (activeTab === 'channel_outbound' && !plugin.channel_outbound_interceptors?.length) return false;
+      if (activeTab === 'key_outbound' && !plugin.key_outbound_interceptors?.length) return false;
       if (!normalizedSearch) return true;
-
-      return (
-        plugin.plugin_name.toLowerCase().includes(normalizedSearch) ||
-        (plugin.description ?? '').toLowerCase().includes(normalizedSearch)
-      );
+      const schema = plugin.metadata?.params_schema;
+      return [plugin.plugin_name, plugin.description, plugin.metadata?.params_hint,
+        plugin.metadata?.provider_config?.title, ...(Array.isArray(schema) ? schema.map(p => p?.label) : [])]
+        .join(' ').toLowerCase().includes(normalizedSearch);
     });
   }, [activeTab, effectivePlugins, normalizedSearch]);
 
-  // 修改原因：启用中的插件通常更需要查看和微调，混在长列表里不易找到。
-  // 修改方式：在 Tab 和搜索过滤之后，把已启用和未启用插件拆成两组。
-  // 目的：既保持当前筛选结果，又让已启用插件稳定置顶。
-  const groupedPlugins = useMemo(() => {
-    const selectedPlugins: PluginOption[] = [];
-    const unselectedPlugins: PluginOption[] = [];
+  const selectedPlugins: PluginOption[] = [];
+  const unselectedPlugins: PluginOption[] = [];
+  for (const plugin of filteredPlugins) {
+    if (selected.has(plugin.plugin_name)) selectedPlugins.push(plugin);
+    else unselectedPlugins.push(plugin);
+  }
+  selectedPlugins.sort((a, b) => selected.get(a.plugin_name)!.index - selected.get(b.plugin_name)!.index);
 
-    filteredPlugins.forEach(plugin => {
-      if (selected.has(plugin.plugin_name)) selectedPlugins.push(plugin);
-      else unselectedPlugins.push(plugin);
+  const submit = (next: EnabledPluginValue[], edits = changes) => {
+    onUpdate({ enabled_plugins: next, preferences_patch: edits.preferences_patch, preferences_delete: edits.preferences_delete });
+  };
+  const updateEntries = (next: EnabledPluginValue[]) => {
+    if (live) onUpdate({ enabled_plugins: next, preferences_patch: {}, preferences_delete: [] });
+    else setPending(next);
+  };
+  // 分组或展开后按钮会重新挂载，键盘焦点仍应留在原插件。
+  const refocus = (name: string, control: 'name' | 'switch') => {
+    requestAnimationFrame(() => {
+      const button = list.current?.querySelector<HTMLButtonElement>(`[data-plugin="${CSS.escape(name)}"] .ips-${control}`);
+      button?.focus({ preventScroll: true });
+      button?.scrollIntoView({ block: 'nearest' });
     });
-
-    return {
-      selectedPlugins,
-      unselectedPlugins,
-      total: selectedPlugins.length + unselectedPlugins.length,
-    };
-  }, [filteredPlugins, selected]);
-
-  // Re-init when opening
-  useEffect(() => {
-    if (!open) return;
-    // 修改原因：重新打开面板时应回到默认“全部”视图，避免沿用上一次的搜索或 Tab。
-    // 修改方式：只在 open 变为 true 的初始化入口重置本地筛选状态。
-    // 目的：保证默认入口符合“全部”Tab 的预期，同时不影响保存逻辑。
-    setActiveTab('all');
-    setSearchQuery('');
-    const refreshPlugins = async () => {
-      try {
-        const res = await apiFetch('/v1/plugins/interceptors');
-        if (res.ok) {
-          const data = await res.json();
-          const plugins = data.interceptor_plugins || [];
-          if (plugins.length > 0) setLocalPlugins(plugins);
-        }
-      } catch { /* ignore */ }
-    };
-    refreshPlugins();
-  }, [open]);
-
-  useEffect(() => {
-    if (!open) return;
-    const m = new Map<string, string>();
-    enabledPlugins.forEach(entry => {
-      const { name, options } = parseEntry(entry);
-      if (name) m.set(name, options);
-    });
-    // eslint-disable-next-line
-    setSelected(m); setExpanded(new Set());
-
-    const cfgMap = new Map<string, string>();
-    effectivePlugins.forEach(p => {
-      const meta = p.metadata?.provider_config;
-      if (!meta?.key) return;
-
-      const raw = (providerPreferences || {})[meta.key];
-      if (raw === undefined || raw === null) {
-        cfgMap.set(p.plugin_name, '');
-      } else {
-        try {
-          cfgMap.set(p.plugin_name, JSON.stringify(raw, null, 2));
-        } catch {
-          cfgMap.set(p.plugin_name, String(raw));
-        }
-      }
-    });
-    setProviderConfigText(cfgMap);
-  }, [open, enabledPlugins, effectivePlugins, providerPreferences]);
-
-  // Handlers
+  };
   const toggleSelect = (pluginName: string) => {
-    setSelected(prev => {
-      const next = new Map(prev);
-      if (next.has(pluginName)) next.delete(pluginName);
-      else next.set(pluginName, '');
-      return next;
-    });
+    const active = selected.has(pluginName);
+    updateEntries(active ? entries.filter(item => parseEnabledPluginValue(item).name !== pluginName) : [...entries, pluginName]);
+    setExpanded(active ? '' : pluginName);
+    refocus(pluginName, 'switch');
   };
-
-  const updateOptions = (pluginName: string, options: string) => {
-    setSelected(prev => {
-      const next = new Map(prev);
-      if (next.has(pluginName)) next.set(pluginName, options);
-      return next;
-    });
-  };
-
-  const toggleExpand = (pluginName: string) => {
-    setExpanded(prev => {
-      const next = new Set(prev);
-      if (next.has(pluginName)) next.delete(pluginName);
-      else next.add(pluginName);
-      return next;
-    });
-  };
-
   const handlePluginRowClick = (pluginName: string) => {
-    if (!selected.has(pluginName)) {
-      // 修改原因：旧交互要求先点 checkbox 再展开，新用户在长列表中容易多一次操作。
-      // 修改方式：点击未启用插件行时同步写入 selected，并把该行加入 expanded。
-      // 目的：让“点击整行”成为启用并配置插件的主要入口。
-      setSelected(prev => {
-        const next = new Map(prev);
-        next.set(pluginName, '');
-        return next;
-      });
-      setExpanded(prev => {
-        const next = new Set(prev);
-        next.add(pluginName);
-        return next;
+    if (!live && !selected.has(pluginName)) return toggleSelect(pluginName);
+    setExpanded(expanded === pluginName ? '' : pluginName);
+    refocus(pluginName, 'name');
+  };
+  const move = (index: number, target: number) => {
+    // 筛选时只交换可见插件的槽位，隐藏项及其参数不变。
+    const next = [...entries];
+    [next[index], next[target]] = [next[target], next[index]];
+    updateEntries(next);
+  };
+  const updateOptions = (name: string, index: number, options: string) => {
+    const next = [...entries];
+    next[index] = buildEnabledPluginValue(name, options);
+    updateEntries(next);
+  };
+  const updateProviderConfigText = (meta: ProviderConfig, text: string) => {
+    const drafts = new Map(providerConfigText);
+    drafts.set(meta.key, { meta, text });
+    setProviderConfigText(drafts);
+    if (!live) return;
+    const update = configChanges(new Map([[meta.key, { meta, text }]]));
+    if (!update.errors.size) submit(entries, update);
+  };
+  const finish = () => {
+    if (!valid) {
+      const first = effectivePlugins.find(p => changes.errors.has(p.metadata?.provider_config?.key ?? ''));
+      setActiveTab('all');
+      setSearchQuery('');
+      setExpanded(first?.plugin_name ?? '');
+      requestAnimationFrame(() => {
+        const field = list.current?.querySelector<HTMLElement>('[aria-invalid="true"]');
+        const details = field?.closest('details');
+        if (details) details.open = true;
+        field?.focus();
       });
       return;
     }
-
-    toggleExpand(pluginName);
-  };
-
-  const selectAll = () => {
-    const next = new Map(selected);
-    // 修改原因：加入 Tab 和搜索后，“全选”应作用于当前可见列表，而不是隐藏在筛选外的插件。
-    // 修改方式：使用 filteredPlugins 作为批量选择来源，并保留已有参数值。
-    // 目的：让批量操作与当前视图保持一致。
-    filteredPlugins.forEach(p => {
-      if (!next.has(p.plugin_name)) next.set(p.plugin_name, '');
-    });
-    setSelected(next);
-  };
-
-  const clearAll = () => {
-    setSelected(new Map());
-  };
-
-  const updateProviderConfigText = (pluginName: string, text: string) => {
-    setProviderConfigText(prev => {
-      const next = new Map(prev);
-      next.set(pluginName, text);
-      return next;
-    });
-  };
-
-  const formatJsonText = (text: string): string => {
-    if (!text.trim()) return '';
-    const obj = JSON.parse(text);
-    return JSON.stringify(obj, null, 2);
-  };
-
-  const handleSave = () => {
-    const result: EnabledPluginValue[] = [];
-    selected.forEach((options, name) => {
-      result.push(buildEnabledPluginValue(name, options));
-    });
-
-    const preferences_patch: Record<string, unknown> = {};
-    const preferences_delete: string[] = [];
-
-    for (const plugin of effectivePlugins) {
-      const meta = plugin.metadata?.provider_config;
-      if (!meta?.key) continue;
-
-      const text = providerConfigText.get(plugin.plugin_name) || '';
-      const t = text.trim();
-
-      if (!t) {
-        preferences_delete.push(meta.key);
-        continue;
-      }
-
-      const configType = meta.type || 'json';
-      if (configType === 'json') {
-        try {
-          preferences_patch[meta.key] = JSON.parse(t);
-        } catch (e) {
-          toastWarning(`插件 ${plugin.plugin_name} 配置 JSON 格式错误：${e instanceof Error ? e.message : 'invalid json'}`);
-          return;
-        }
-      } else {
-        preferences_patch[meta.key] = t;
-      }
-    }
-
-    onUpdate({ enabled_plugins: result, preferences_patch, preferences_delete });
+    if (!live) submit(entries);
     onOpenChange(false);
   };
+  const close = () => live ? finish() : onOpenChange(false);
 
-  const renderPluginCard = (plugin: PluginOption) => {
-    const isSelected = selected.has(plugin.plugin_name);
-    const isExpanded = expanded.has(plugin.plugin_name);
-    const options = selected.get(plugin.plugin_name) || '';
-    const hasChannelInbound = (plugin.channel_inbound_interceptors?.length ?? 0) > 0;
-    const hasRequest = (plugin.request_interceptors?.length ?? 0) > 0;
-    const hasResponse = (plugin.response_interceptors?.length ?? 0) > 0;
-    const hasChannelOutbound = (plugin.channel_outbound_interceptors?.length ?? 0) > 0;
-    const hasKeyOutbound = (plugin.key_outbound_interceptors?.length ?? 0) > 0;
-    const hasProviderConfig = Boolean(plugin.metadata?.provider_config?.key);
-    const paramsSchema = Array.isArray(plugin.metadata?.params_schema) ? plugin.metadata.params_schema : [];
-
+  const renderPlugin = (plugin: PluginOption, index: number) => {
+    const name = plugin.plugin_name;
+    const entry = selected.get(name);
+    const opened = expanded === name;
+    const meta = plugin.metadata?.provider_config;
+    const schema = plugin.metadata?.params_schema;
+    const options = entry?.options || '';
+    const stages = INTERCEPTOR_TABS.filter(tab => tab.value !== 'all' && plugin[`${tab.value}_interceptors` as const]?.length)
+      .map(tab => tab.label).join(' · ');
+    const summary = options || stages;
+    const raw = meta?.key ? providerConfigText.get(meta.key)?.text ?? formatConfig(meta, providerPreferences[meta.key]) : '';
+    const invalid = !!meta?.key && changes.errors.has(meta.key);
+    const line = (
+      <div className="ips-line" data-sortable={entry && selectedPlugins.length > 1 ? '' : undefined}>
+        <button type="button" className="ips-name" aria-expanded={opened} data-plane-active={opened}
+          onClick={() => handlePluginRowClick(name)} title={name}>
+          {opened ? <ChevronDown /> : <ChevronRight />}<span>{name}</span>
+          {meta?.key && <span title="有渠道配置"><Settings2 /></span>}
+        </button>
+        <span className="ips-summary" title={summary}>{summary}</span>
+        {entry && selectedPlugins.length > 1 && (<>
+          <button type="button" disabled={!index} aria-label={`上移 ${name}`}
+            onClick={() => move(entry.index, selected.get(selectedPlugins[index - 1].plugin_name)!.index)}><ChevronUp /></button>
+          <button type="button" disabled={index === selectedPlugins.length - 1} aria-label={`下移 ${name}`}
+            onClick={() => move(entry.index, selected.get(selectedPlugins[index + 1].plugin_name)!.index)}><ChevronDown /></button>
+        </>)}
+        <button className="ips-switch plane-switch" type="button" role="switch" aria-checked={!!entry} aria-label={`启用 ${name}`}
+          onClick={() => toggleSelect(name)}><span /></button>
+      </div>
+    );
     return (
-      <div key={plugin.plugin_name} className={`border rounded-lg transition-colors ${isSelected ? 'border-emerald-500/30 bg-emerald-500/5' : 'border-border bg-card'}`}>
-        {/* Card Header */}
-        <div className="flex items-start justify-between p-3 cursor-pointer select-none" onClick={() => handlePluginRowClick(plugin.plugin_name)}>
-          <div className="flex items-start gap-3">
-            <button 
-              type="button"
-              onClick={(e) => { e.stopPropagation(); toggleSelect(plugin.plugin_name); }}
-              className={`w-5 h-5 rounded border flex items-center justify-center transition-colors flex-shrink-0 mt-0.5 ${isSelected ? 'bg-emerald-500 border-emerald-500 text-white' : 'bg-background border-border'}`}
-            >
-              {isSelected && <Check className="w-3.5 h-3.5" />}
-            </button>
-            <div className="min-w-0">
-              <div className="flex items-center gap-2 flex-wrap">
-                <span className={`text-sm font-medium ${isSelected ? 'text-foreground' : 'text-muted-foreground'}`}>{plugin.plugin_name}</span>
-                <span className="text-xs bg-muted text-muted-foreground px-1.5 py-0.5 rounded font-mono">v{plugin.version}</span>
-                {/* 修改原因：折叠状态需要直接看到已保存的冒号后参数，避免必须展开才能确认配置。
-                    修改方式：保留原有 options pill，并把它放在卡片标题行里持续显示。
-                    目的：让长列表中的参数状态一眼可见。 */}
-                {options && <span className="text-xs bg-blue-500/10 text-blue-400 px-1.5 py-0.5 rounded font-mono max-w-[180px] truncate">{options}</span>}
-                {/* 修改原因：用户需要在折叠状态判断插件是否还需要渠道级配置。
-                    修改方式：当 metadata.provider_config.key 存在时显示带图标的小标签。
-                    目的：减少展开检查每个插件配置项的次数。 */}
-                {hasProviderConfig && (
-                  <span title="有渠道配置" className="text-xs bg-amber-500/10 text-amber-500 px-1.5 py-0.5 rounded flex items-center gap-1">
-                    <Settings2 className="w-3 h-3" />
-                    有渠道配置
-                  </span>
-                )}
-                {/* 修改原因：新增三个拦截器阶段后，插件能力标签不能只显示“请求/响应”。
-                    修改方式：按实际阶段显示小标签，多阶段插件显示多个标签。
-                    目的：让管理员在完整配置面板中能直接看出插件运行时机。 */}
-                {hasChannelInbound && <span className="text-xs bg-emerald-500/10 text-emerald-500 px-1.5 py-0.5 rounded">渠道入站</span>}
-                {hasRequest && <span className="text-xs bg-blue-500/10 text-blue-400 px-1.5 py-0.5 rounded">请求</span>}
-                {hasResponse && <span className="text-xs bg-purple-500/10 text-purple-400 px-1.5 py-0.5 rounded">响应</span>}
-                {hasChannelOutbound && <span className="text-xs bg-cyan-500/10 text-cyan-500 px-1.5 py-0.5 rounded">渠道出站</span>}
-                {hasKeyOutbound && <span className="text-xs bg-amber-500/10 text-amber-500 px-1.5 py-0.5 rounded">Key 出站</span>}
-              </div>
-              <p className="text-xs text-muted-foreground mt-1 line-clamp-2">{plugin.description}</p>
-            </div>
-          </div>
-          <div className="text-muted-foreground flex-shrink-0 ml-2 mt-0.5">{isExpanded ? <ChevronDown className="w-4 h-4" /> : <ChevronRight className="w-4 h-4" />}</div>
-        </div>
-
-        {/* Details */}
-        {isExpanded && (
-          <div className="px-3 pb-3 pt-1 border-t border-border bg-muted/20">
-            <div className="space-y-1.5 mt-2">
-              <label className="text-xs font-medium text-muted-foreground flex items-center gap-1"><Settings2 className="w-3.5 h-3.5" /> 插件参数</label>
-              {/* 修改原因：后端插件已经通过 metadata.params_schema 描述参数，完整配置面板不应再只提供自由文本输入。
-                  修改方式：有 schema 时渲染 select、text、number、toggle、multi-select 等控件；没有 schema 时仍回退原文本输入。
-                  目的：降低插件配置出错率，同时保持旧插件和手写 options 的兼容性。 */}
-              <PluginParamsForm
-                options={options}
-                schema={paramsSchema}
-                onChange={(nextOptions) => updateOptions(plugin.plugin_name, nextOptions)}
-                disabled={!isSelected}
+      <div key={name} className="ips-item" data-plugin={name}>
+        {!opened ? line : (
+          <PlaneUnion className="ips-open" header={line}>
+            <div className="ips-info">{name} {plugin.version && `v${plugin.version}`}{stages && ` · ${stages}`}</div>
+            {plugin.description && <p className="ips-info">{plugin.description}</p>}
+            <div className="ips-params" role="group" aria-label="插件参数">
+              <PluginParamsForm options={options} schema={schema} size="compact" disabled={!entry}
                 paramsHint={plugin.metadata?.params_hint}
-                size="normal"
-              />
+                onChange={value => { if (entry) updateOptions(name, entry.index, value); }} />
             </div>
-
-            {plugin.metadata?.provider_config?.key && (
-              <div className="space-y-2 mt-4">
-                <label className="text-xs font-medium text-muted-foreground flex items-center gap-1">
-                  <Settings2 className="w-3.5 h-3.5" />
-                  {plugin.metadata?.provider_config?.title || '渠道配置（JSON）'}
-                </label>
-
-                {plugin.metadata?.provider_config?.description && (
-                  <p className="text-xs text-muted-foreground">{plugin.metadata.provider_config.description}</p>
-                )}
-
-                <textarea
-                  value={providerConfigText.get(plugin.plugin_name) || ''}
-                  onChange={(e) => updateProviderConfigText(plugin.plugin_name, e.target.value)}
-                  disabled={!isSelected}
-                  rows={6}
-                  placeholder={
-                    plugin.metadata?.provider_config?.example
-                      ? JSON.stringify(plugin.metadata.provider_config.example, null, 2)
-                      : '请输入 JSON'
-                  }
-                  className="w-full bg-background border border-border text-foreground focus:border-emerald-500 px-3 py-2 rounded-md text-sm font-mono disabled:opacity-50 outline-none"
-                />
-
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    disabled={!isSelected}
-                    onClick={() => {
-                      try {
-                        updateProviderConfigText(plugin.plugin_name, formatJsonText(providerConfigText.get(plugin.plugin_name) || ''));
-                      } catch (e: unknown) {
-                        toastError(`格式化失败：${e instanceof Error ? e.message : 'invalid json'}`);
-                      }
-                    }}
-                    className="text-xs font-medium text-muted-foreground hover:text-foreground px-2 py-1 bg-muted rounded disabled:opacity-50"
-                  >
-                    格式化
-                  </button>
-
-                  {plugin.metadata?.provider_config?.example != null && (
-                    <button
-                      type="button"
-                      disabled={!isSelected}
-                      onClick={() => updateProviderConfigText(plugin.plugin_name, JSON.stringify(plugin.metadata?.provider_config?.example, null, 2))}
-                      className="text-xs font-medium text-emerald-600 dark:text-emerald-500 hover:text-emerald-500 px-2 py-1 bg-emerald-500/10 rounded disabled:opacity-50"
-                    >
-                      填入示例
-                    </button>
-                  )}
-
-                  <button
-                    type="button"
-                    disabled={!isSelected}
-                    onClick={() => updateProviderConfigText(plugin.plugin_name, '')}
-                    className="text-xs font-medium text-red-600 dark:text-red-400 hover:text-red-500 px-2 py-1 bg-red-500/10 rounded disabled:opacity-50"
-                  >
-                    清空
-                  </button>
+            {meta?.key && (
+              <details className="ips-config" open={!!raw || providerConfigText.has(meta.key)}>
+                <summary>{meta.title || (meta.type === 'text' ? '渠道配置' : '渠道配置（JSON）')}</summary>
+                {meta.description && <p className="ips-info">{meta.description}</p>}
+                <textarea rows={meta.type === 'text' ? 3 : 5} disabled={!entry && !invalid}
+                  aria-label={meta.title || '渠道配置'} aria-invalid={invalid} spellCheck={false}
+                  value={raw} placeholder={meta.example != null ? formatConfig(meta, meta.example) : ''}
+                  onChange={event => updateProviderConfigText(meta, event.target.value)} />
+                {invalid && <p role="alert">配置不是有效的 JSON</p>}
+                <div className="ips-actions">
+                  {meta.type !== 'text' && <button type="button" disabled={!entry || invalid || !raw.trim()}
+                    onClick={() => updateProviderConfigText(meta, formatConfig(meta, JSON.parse(raw)))}>格式化</button>}
+                  {meta.example != null && <button type="button" disabled={!entry}
+                    onClick={() => updateProviderConfigText(meta, formatConfig(meta, meta.example))}>填入示例</button>}
+                  <button type="button" disabled={!entry && !invalid} onClick={() => updateProviderConfigText(meta, '')}>清空</button>
                 </div>
-              </div>
+              </details>
             )}
-          </div>
+          </PlaneUnion>
         )}
       </div>
     );
   };
 
   return (
-    /* 裁剪容器 — 限制动画在编辑面板范围内 */
-    <div
-      className="absolute inset-0 overflow-hidden z-[5]"
-      style={{ pointerEvents: open ? 'auto' : 'none' }}
-    >
-      {/* 插件面板 — 从左向右滑入 */}
-      <div
-        className="absolute inset-0 bg-background border-l border-border flex flex-col transition-all duration-250 ease-out"
-        style={{
-          transform: open ? 'translateX(0)' : 'translateX(-100%)',
-          opacity: open ? 1 : 0,
-        }}
-      >
-        {/* Header */}
-        <div className="flex items-center justify-between px-4 sm:px-6 py-4 border-b border-border bg-muted/30 flex-shrink-0">
-          <div className="flex items-center gap-3">
-            <button
-              onClick={() => onOpenChange(false)}
-              className="text-muted-foreground hover:text-foreground flex items-center gap-1.5 text-sm font-medium px-2 py-1 rounded-md hover:bg-muted transition-colors"
-            >
-              <ArrowLeft className="w-4 h-4" />
-              {returnLabel}
-            </button>
-            <h3 className="text-lg font-semibold text-foreground flex items-center gap-2">
-              <Puzzle className="w-5 h-5 text-emerald-500" />
-              {title}
-            </h3>
-          </div>
-          <button onClick={() => onOpenChange(false)} className="text-muted-foreground hover:text-foreground p-1 rounded-full hover:bg-muted transition-colors">
-            <X className="w-5 h-5" />
-          </button>
-        </div>
-
-        {/* Body */}
-        <div className="flex-1 overflow-y-auto p-4 sm:p-6 space-y-4">
-          <p className="text-sm text-muted-foreground">
-            {description}
-          </p>
-
-          {/* Toolbar */}
-          <div className="space-y-2">
-            {/* 修改原因：搜索入口应和插件统计、批量操作放在同一工具区，减少长列表中的查找成本。
-                修改方式：把工具栏改成纵向布局，在统计行下方加入受控 input。
-                目的：让插件名和描述可以实时参与列表过滤。 */}
-            <div className="p-3 bg-muted/40 border border-border rounded-lg space-y-3">
-              <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
-                <span className="text-sm text-muted-foreground">
-                  显示 {groupedPlugins.total} / {effectivePlugins.length} 个插件，已选 <span className="text-foreground font-medium">{selected.size}</span> 个
-                </span>
-                <div className="flex gap-2">
-                  <button type="button" onClick={selectAll} className="text-xs font-medium text-emerald-500 hover:text-emerald-400 px-2 py-1 bg-emerald-500/10 rounded">全选</button>
-                  <button type="button" onClick={clearAll} className="text-xs font-medium text-red-500 hover:text-red-400 px-2 py-1 bg-red-500/10 rounded">全不选</button>
-                </div>
-              </div>
-              <input
-                type="text"
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="搜索插件..."
-                className="w-full bg-background border border-border text-foreground placeholder:text-muted-foreground focus:border-emerald-500 px-3 py-1.5 rounded-md text-sm outline-none"
-              />
-            </div>
-
-            {/* 修改原因：请求拦截和响应拦截插件混在一起时，用户需要按方向切换视图。
-                修改方式：在工具栏下方新增小型 pill 按钮组，样式沿用项目内分段选择器。
-                目的：保持“全部”为默认视图，同时提供请求和响应两个专门列表。 */}
-            <div className="flex items-center bg-card border border-border rounded-lg p-1">
-              {INTERCEPTOR_TABS.map(tab => (
-                <button
-                  key={tab.value}
-                  type="button"
-                  onClick={() => setActiveTab(tab.value)}
-                  className={`px-3 py-1.5 text-xs font-medium rounded-md transition-all flex-1 ${
-                    activeTab === tab.value
-                      ? 'bg-primary text-primary-foreground shadow-sm'
-                      : 'text-muted-foreground hover:text-foreground hover:bg-muted/50'
-                  }`}
-                >
-                  {tab.label}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          {/* Plugin List */}
-          <div className="space-y-2.5">
-            {groupedPlugins.total === 0 ? (
-              <div className="text-sm text-muted-foreground text-center py-10 border border-dashed border-border rounded-lg bg-card">
-                没有符合条件的插件
-              </div>
-            ) : (
-              <>
-                {groupedPlugins.selectedPlugins.map(renderPluginCard)}
-                {groupedPlugins.selectedPlugins.length > 0 && groupedPlugins.unselectedPlugins.length > 0 && (
-                  <div className="flex items-center gap-2 py-1">
-                    <div className="h-px bg-border flex-1" />
-                    <span className="text-[10px] text-muted-foreground bg-muted border border-border px-2 py-0.5 rounded-full">未启用</span>
-                    <div className="h-px bg-border flex-1" />
-                  </div>
-                )}
-                {groupedPlugins.unselectedPlugins.map(renderPluginCard)}
-              </>
-            )}
-          </div>
-        </div>
-
-        {/* Footer */}
-        <div className="p-4 bg-muted/30 border-t border-border flex justify-end gap-3 flex-shrink-0">
-          <button onClick={() => onOpenChange(false)} className="px-4 py-2 text-sm font-medium text-foreground bg-muted hover:bg-muted/80 rounded-lg">取消</button>
-          <button onClick={handleSave} className="px-4 py-2 text-sm font-medium text-white bg-emerald-600 hover:bg-emerald-500 rounded-lg">
-            保存插件配置
-          </button>
-        </div>
+    <aside className="ips-shelf" data-channel-shelf={live ? '' : undefined} aria-label={title}>
+      <div className="ips-head">
+        <Puzzle /><h3>{title}</h3><span>{channelName}</span>
+        <button type="button" ref={closeButton} aria-label={returnLabel} title={returnLabel} onClick={close}><X /></button>
       </div>
-    </div>
+      <div className="ips-filters">
+        <input type="search" value={searchQuery} placeholder="搜索名称或参数" aria-label="搜索插件"
+          onChange={event => setSearchQuery(event.target.value)} />
+        <PlaneSelect compact label="筛选阶段" value={activeTab} onChange={value => setActiveTab(value as InterceptorTab)}
+          options={INTERCEPTOR_TABS.map(tab => tab.value === 'all' ? { ...tab, label: '全部阶段' } : tab)} />
+      </div>
+      <div className="ips-actions">
+        <span>{filteredPlugins.length} / {effectivePlugins.length}</span>
+        <button type="button" disabled={!unselectedPlugins.length}
+          onClick={() => updateEntries([...entries, ...unselectedPlugins.map(p => p.plugin_name)])}>全选</button>
+        <button type="button" disabled={!entries.length} onClick={() => updateEntries([])}>全不选</button>
+      </div>
+      <div className="ips-list" ref={list}>
+        {description && <p className="ips-info">{description}</p>}
+        {inherited && <div className="ips-info">继承主渠道 · {entries.length} 个插件</div>}
+        {!inherited && onRestoreInheritance && <button type="button" onClick={() => {
+          setProviderConfigText(new Map());
+          setExpanded('');
+          onRestoreInheritance();
+        }}>恢复继承主渠道</button>}
+        {selectedPlugins.length > 0 && <section><h4>已启用 <span>{selectedPlugins.length}</span></h4>{selectedPlugins.map(renderPlugin)}</section>}
+        {unselectedPlugins.length > 0 && <section><h4>可用插件 <span>{unselectedPlugins.length}</span></h4>{unselectedPlugins.map(renderPlugin)}</section>}
+        {!filteredPlugins.length && <p className="ips-empty">没有符合条件的插件</p>}
+      </div>
+      <div className="ips-footer">
+        <span>已启用 <b>{entries.length}</b> 个</span>
+        {!valid && <button type="button" className="ips-error" onClick={finish}>检查 JSON</button>}
+        {!live && <button type="button" onClick={close}>取消</button>}
+        <button type="button" className="ips-return" onClick={finish}>{live ? returnLabel : '保存插件配置'}</button>
+      </div>
+    </aside>
   );
 }

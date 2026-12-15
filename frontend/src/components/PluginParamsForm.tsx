@@ -1,10 +1,8 @@
 import { useEffect, useMemo, useState } from 'react';
 import * as Switch from '@radix-ui/react-switch';
+import { PlaneSelect, type PlaneOption } from './PlaneSelect';
 
-export interface ParamOption {
-  value: string;
-  label: string;
-}
+export type ParamOption = PlaneOption;
 
 export interface ParamSchema {
   key: string;
@@ -275,11 +273,9 @@ export function PluginParamsForm({ options, schema: schemaInput, onChange, disab
           <label key={param.key} className={rowClass}>
             <span className={labelClass}>{param.label || param.key}</span>
             {param.type === 'select' && (
-              <select {...commonProps} value={value} onChange={event => updateValue(param.key, event.target.value)}>
-                {(param.options || [{ value: '', label: '默认' }]).map(option => (
-                  <option key={option.value} value={option.value}>{option.label}</option>
-                ))}
-              </select>
+              <PlaneSelect label={param.label || param.key} compact={compact} disabled={disabled}
+                value={value} options={param.options ?? [{ value: '', label: '默认' }]}
+                placeholder={param.placeholder} onChange={next => updateValue(param.key, next)} />
             )}
             {param.type === 'text' && (
               <input
@@ -316,26 +312,16 @@ export function PluginParamsForm({ options, schema: schemaInput, onChange, disab
                 checked={value === 'true' || value === '1' || value === 'yes'}
                 onCheckedChange={checked => updateValue(param.key, checked ? 'true' : 'false')}
                 disabled={disabled}
-                className="w-9 h-5 bg-muted rounded-full relative data-[state=checked]:bg-emerald-500 transition-colors disabled:opacity-50"
+                className="plane-switch"
+                aria-label={param.label || param.key}
               >
-                <Switch.Thumb className="block w-4 h-4 bg-white rounded-full shadow-md transition-transform translate-x-0.5 data-[state=checked]:translate-x-[18px]" />
+                <Switch.Thumb />
               </Switch.Root>
             )}
             {param.type === 'multi-select' && (
-              <select
-                {...commonProps}
-                multiple
-                value={splitMultiValue(value)}
-                onChange={event => {
-                  const selectedValues = Array.from(event.currentTarget.selectedOptions).map(option => option.value);
-                  updateValue(param.key, selectedValues.join(MULTI_VALUE_SEPARATOR));
-                }}
-                className={`${controlBaseClass} ${compact ? 'h-16' : 'min-h-[86px]'}`}
-              >
-                {(param.options || []).map(option => (
-                  <option key={option.value} value={option.value}>{option.label}</option>
-                ))}
-              </select>
+              <PlaneSelect multiple label={param.label || param.key} compact={compact} disabled={disabled}
+                value={splitMultiValue(value)} options={param.options ?? []} placeholder={param.placeholder}
+                onChange={selectedValues => updateValue(param.key, selectedValues.join(MULTI_VALUE_SEPARATOR))} />
             )}
           </label>
         );

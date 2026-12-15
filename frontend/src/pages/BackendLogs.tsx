@@ -2,6 +2,7 @@ import { memo, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { ArrowDown, ChevronDown, CircleAlert, Pause, Play, RefreshCw, RotateCcw, Save, Search, Settings2, SlidersHorizontal, Terminal, X } from 'lucide-react';
 import { useAuthStore } from '../store/authStore';
 import { apiFetch } from '../lib/api';
+import { PlaneSelect } from '../components/PlaneSelect';
 import { PlaneUnion } from './channels/components/PlaneUnion';
 import './BackendLogs.css';
 
@@ -52,14 +53,10 @@ async function checkResponse(response: Response) {
 function SizeField({ label, options, value, disabled, onChange }: {
   label: string; options: number[]; value: number; disabled: boolean; onChange: (size: number) => void;
 }) {
+  const sizes = options.includes(value) ? options : [value, ...options];
   return <label>{label}
-    <span className="bl-select">
-      <select disabled={disabled} value={value} onChange={event => onChange(Number(event.target.value))}>
-        {!options.includes(value) && <option value={value}>{value} 行</option>}
-        {options.map(size => <option key={size} value={size}>{size} 行</option>)}
-      </select>
-      <ChevronDown />
-    </span>
+    <PlaneSelect label={label} disabled={disabled} value={String(value)} onChange={size => onChange(Number(size))}
+      options={sizes.map(size => ({ value: String(size), label: `${size} 行` }))} />
   </label>;
 }
 
@@ -232,11 +229,8 @@ export default function BackendLogs() {
       <Search /><input type="search" aria-label="搜索日志内容" placeholder="搜索日志内容" value={search} onChange={event => setSearch(event.target.value)} />
       {search && <button aria-label="清空搜索" onClick={() => setSearch('')}><X /></button>}
     </div>
-    <label className="bl-select">
-      <select aria-label="输出流" value={stream} onChange={event => setStream(event.target.value)}>
-        <option value="">全部输出</option><option value="stdout">stdout</option><option value="stderr">stderr</option>
-      </select><ChevronDown />
-    </label>
+    <PlaneSelect className="bl-stream-select" label="输出流" value={stream} onChange={setStream}
+      options={[{ value: '', label: '全部输出' }, 'stdout', 'stderr']} />
     <button className="bl-errors" aria-pressed={errorsOnly} title="仅显示 ERROR 和 CRITICAL" onClick={() => {
       if (!errorsOnly && level !== 'ERROR' && level !== 'CRITICAL') setLevel('');
       setErrorsOnly(!errorsOnly);

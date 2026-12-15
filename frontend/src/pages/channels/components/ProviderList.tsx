@@ -1,556 +1,298 @@
-import { BarChart3, CheckCircle2, Edit, Files, Folder, Play, Power, Puzzle, Search, Trash2, X, XCircle } from 'lucide-react';
-import type React from 'react';
-import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
-import { ProviderBatchActions } from './ProviderBatchActions';
-import { selectedProviderNames, type BatchProvider } from '../lib/batchProviders';
-import { countProviderModels } from '../lib/modelMappings';
-
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import * as DropdownMenu from '@radix-ui/react-dropdown-menu';
+import {
+  ArrowUpDown, BarChart3, Boxes, CheckSquare, ChevronDown, ChevronRight, Edit, Files,
+  MoreHorizontal, Play, Puzzle, RotateCcw, Search, SlidersHorizontal, Trash2, X,
+} from 'lucide-react';
+import { PlaneSelect } from '../../../components/PlaneSelect';
 import { ProviderLogo } from '../../../components/ProviderLogos';
-import type { Segment } from '../types';
+import { getProviderWeight } from '../../../lib/virtualModels';
+import type { UseChannelsCoreResult } from '../hooks/useChannelsCore';
+import type { UseChannelEditorResult } from '../hooks/useChannelEditor';
+import { selectedProviderNames } from '../lib/batchProviders';
+import { countProviderModels } from '../lib/modelMappings';
+import type { ProviderListItem } from '../types';
+import { PlaneUnion } from './PlaneUnion';
+import { ProviderBatchActions } from './ProviderBatchActions';
 
-// 修改原因：渠道列表渲染占据 ChannelsPage 大部分 JSX，需要独立成组件。
-// 修改方式：把原筛选栏、移动端卡片、桌面表格和不活跃分组整体迁移，并用 props 注入 handlers。
-// 目的：保持列表交互不变，同时让页面骨架更清晰。
+type CoreProps = Pick<UseChannelsCoreResult,
+  'providers' | 'token' | 'refreshProviders' | 'loading' | 'totalListItemCount' | 'visibleListItemCount' |
+  'filterKeyword' | 'filterEngine' | 'setFilterEngine' | 'filterGroup' | 'setFilterGroup' |
+  'filterStatus' | 'setFilterStatus' | 'filterHealth' | 'setFilterHealth' | 'statusCounts' | 'keySummaries' |
+  'providerOrder' | 'setProviderOrder' | 'availableEngines' | 'availableGroups' | 'hasActiveFilters' |
+  'segments' | 'expandedInactiveGroups' | 'toggleInactiveGroup' | 'getMatchedModels' | 'getProviderAnalyticsName'
+>;
 
-const batchButtonClass = 'px-3 py-2 text-sm rounded-lg border border-border hover:bg-muted transition-all duration-150 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary disabled:opacity-50 disabled:pointer-events-none';
-const batchCheckboxClass = 'h-4 w-4 shrink-0 rounded border-border accent-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary disabled:opacity-50';
+type EditorProps = Pick<UseChannelEditorResult,
+  'setAnalyticsProvider' | 'setAnalyticsOpen' | 'openTestDialog' | 'handleToggleProvider' | 'handleCopyProvider' |
+  'openModal' | 'handleDeleteProvider' | 'handleUpdateWeight' | 'buildSubChannelProvider' | 'handleToggleSubChannel' |
+  'openSubChannelEdit' | 'handleDeleteSubChannel'
+>;
 
-export interface ProviderListProps {
-  providers: BatchProvider[];
-  token: string | null;
-  refreshProviders: () => Promise<void>;
-  loading: boolean;
-  totalListItemCount: number;
-  visibleListItemCount: number;
-  filterKeyword: string;
+export interface ProviderListProps extends CoreProps, EditorProps {
   setFilterKeyword: (value: string) => void;
-  filterEngine: string;
-  setFilterEngine: (value: string) => void;
-  filterGroup: string;
-  setFilterGroup: (value: string) => void;
-  filterStatus: '' | 'enabled' | 'disabled';
-  setFilterStatus: (value: '' | 'enabled' | 'disabled') => void;
-  availableEngines: string[];
-  availableGroups: string[];
-  hasActiveFilters: string | boolean;
-  segments: Segment[];
-  expandedInactiveGroups: Set<number>;
-  toggleInactiveGroup: (groupKey: number) => void;
-  runtimeKeyStatus: Record<string, { auto_disabled: { key: string; remaining_seconds: number; duration: number; reason: string }[]; cooling: any[] }>;
-  getMatchedModels: (provider: any) => string[];
-  getProviderAnalyticsName: (provider: any) => string;
-  setAnalyticsProvider: (providerName: string) => void;
-  setAnalyticsOpen: (open: boolean) => void;
-  openTestDialog: (provider: any) => void;
-  handleToggleProvider: (idx: number) => void;
-  handleCopyProvider: (provider: any) => void;
-  openModal: (provider?: any, index?: number | null) => void;
-  handleDeleteProvider: (idx: number) => void;
-  handleUpdateWeight: (idx: number, newWeight: number) => void;
-  buildSubChannelProvider: (parentIdx: number, subIdx: number) => any | null;
-  handleToggleSubChannel: (parentIdx: number, subIdx: number) => void;
-  openSubChannelEdit: (parentIdx: number, subIdx: number) => void;
-  handleDeleteSubChannel: (parentIdx: number, subIdx: number) => void;
-  renderMobileVirtualRoutesAccordion: () => React.ReactNode;
-  renderDesktopVirtualRoutesAccordionRows: () => React.ReactNode;
+  renderMobileVirtualRoutesAccordion: () => ReactNode;
+  renderDesktopVirtualRoutesAccordionRows: () => ReactNode;
 }
 
-export function ProviderList({
-  providers, token, refreshProviders,
-  loading, totalListItemCount, visibleListItemCount, filterKeyword, setFilterKeyword, filterEngine, setFilterEngine,
-  filterGroup, setFilterGroup, filterStatus, setFilterStatus, availableEngines, availableGroups, hasActiveFilters,
-  segments, expandedInactiveGroups, toggleInactiveGroup, runtimeKeyStatus, getMatchedModels, getProviderAnalyticsName,
-  setAnalyticsProvider, setAnalyticsOpen, openTestDialog, handleToggleProvider, handleCopyProvider, openModal, handleDeleteProvider,
-  handleUpdateWeight, buildSubChannelProvider, handleToggleSubChannel, openSubChannelEdit, handleDeleteSubChannel,
-  renderMobileVirtualRoutesAccordion, renderDesktopVirtualRoutesAccordionRows,
-}: ProviderListProps) {
-  const [selecting, setSelecting] = useState(false);
+const statuses = [['', '全部渠道'], ['enabled', '已启用'], ['disabled', '已停用']] as const;
+type Panel = 'filters' | 'batch' | null;
+
+// 整个数值输入完成后只提交一次，避免逐位保存触发列表重排。
+function ProviderWeight({ name, value, onSave }: { name: string; value: number; onSave: (weight: number) => Promise<void> }) {
+  const [draft, setDraft] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+  return (
+    <input type="number" aria-label={`${name} 权重`} value={draft ?? value} disabled={saving}
+      onChange={event => setDraft(event.target.value)}
+      onKeyDown={event => {
+        if (event.key === 'Escape') event.currentTarget.value = String(value);
+        if (event.key === 'Escape' || event.key === 'Enter') event.currentTarget.blur();
+      }}
+      onBlur={async event => {
+        const weight = event.currentTarget.valueAsNumber;
+        if (!Number.isSafeInteger(weight) || weight === value) { setDraft(null); return; }
+        setSaving(true);
+        try { await onSave(weight); } finally { setDraft(null); setSaving(false); }
+      }}
+    />
+  );
+}
+
+function ProviderKeys({ name, keys, onClick }: {
+  name: string; keys: CoreProps['keySummaries'][number]; onClick: () => void;
+}) {
+  const { available, total, configured, automatic, temporary, byok } = keys;
+  const state = !total ? 'neutral' : !available ? 'empty' : available < total ? 'partial' : 'full';
+  const label = byok ? 'BYOK' : '未配置';
+  const detail = total ? [`可用密钥 ${available} / ${total}`, configured && `配置禁用 ${configured}`,
+    automatic && `自动禁用 ${automatic}`, temporary && `冷却 ${temporary}`].filter(Boolean).join(' · ')
+    : byok ? '用户自带密钥（BYOK）' : '未配置密钥';
+  return <button type="button" className="provider-keys" data-availability={state}
+    title={detail} aria-label={`${name} ${detail}`} onClick={onClick}>
+    {total ? <><strong>{available}</strong>/<span>{total}</span></> : label}
+  </button>;
+}
+
+export function ProviderList(props: ProviderListProps) {
+  const {
+    providers, token, refreshProviders, loading, totalListItemCount, visibleListItemCount,
+    filterKeyword, setFilterKeyword, filterEngine, setFilterEngine, filterGroup, setFilterGroup,
+    filterHealth, setFilterHealth, filterStatus, setFilterStatus, providerOrder, setProviderOrder,
+    availableEngines, availableGroups, hasActiveFilters, statusCounts, keySummaries, segments,
+    expandedInactiveGroups, toggleInactiveGroup, getMatchedModels, getProviderAnalyticsName,
+    setAnalyticsProvider, setAnalyticsOpen, openTestDialog, handleToggleProvider, handleCopyProvider,
+    openModal, handleDeleteProvider, handleUpdateWeight, buildSubChannelProvider, handleToggleSubChannel,
+    openSubChannelEdit, handleDeleteSubChannel, renderMobileVirtualRoutesAccordion, renderDesktopVirtualRoutesAccordionRows,
+  } = props;
+  const search = useRef<HTMLInputElement>(null);
+  const [panel, setPanel] = useState<Panel>(null);
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [batchBusy, setBatchBusy] = useState(false);
-  const visibleNames = useMemo(() => segments.flatMap(segment =>
-    segment.type === 'active' ? [segment.item.p.provider] : segment.items.map(item => item.p.provider)), [segments]);
+  const selecting = panel === 'batch';
+  const filtering = panel === 'filters';
+  const filterCount = [filterEngine, filterGroup, filterHealth].filter(Boolean).length;
+  const visibleNames = useMemo(() => segments.flatMap(segment => segment.type === 'active'
+    ? [segment.item.p.provider] : segment.items.map(item => item.p.provider)), [segments]);
   const selectedNames = selectedProviderNames(visibleNames, selected);
-  useEffect(() => { setSelected(new Set()); }, [filterKeyword, filterEngine, filterGroup, filterStatus]);
+  const allSelected = visibleNames.length > 0 && selectedNames.length === visibleNames.length;
+
+  useEffect(() => {
+    const focusSearch = (event: KeyboardEvent) => {
+      if (!search.current || event.defaultPrevented || event.key !== '/' || event.isComposing || event.ctrlKey || event.altKey || event.metaKey) return;
+      if (event.target instanceof HTMLElement && event.target.closest('input,textarea,select,[contenteditable],[role=dialog],[role=menu],[role=combobox],[role=listbox]')) return;
+      if (document.querySelector('[role=dialog][data-state=open],[role=alertdialog],[aria-modal=true]')) return;
+      event.preventDefault();
+      search.current.focus();
+    };
+    document.addEventListener('keydown', focusSearch);
+    return () => document.removeEventListener('keydown', focusSearch);
+  }, []);
+
+  const clearSelection = () => setSelected(new Set());
+  const togglePanel = (next: Panel) => {
+    setPanel(next === panel ? null : next);
+    clearSelection();
+  };
+  const changeSearch = (value: string) => {
+    setFilterKeyword(value);
+    clearSelection();
+  };
+  const clearFilters = () => {
+    changeSearch(''); setFilterEngine(''); setFilterGroup(''); setFilterHealth(''); setFilterStatus('');
+  };
   const toggleSelected = (name: string) => {
-    if (batchBusy) return;
     setSelected(previous => {
       const next = new Set(previous);
       if (next.has(name)) next.delete(name); else next.add(name);
       return next;
     });
   };
-  // 修改原因：ProviderCard 原定义在组件函数体内，每次渲染都产生新组件类型，React 会把全部移动端卡片卸载重建，滚动锚定失效后页面回弹。
-  // 修改方式：用 useMemo 固定组件类型，处理器通过 ref 透传保持最新。
-  // 目的：列表重渲染只更新属性而不再重建 DOM 节点，移动端滚动位置保持稳定。
-  const cardActionsRef = useRef({} as any);
-  cardActionsRef.current = {
-    getProviderAnalyticsName, setAnalyticsProvider, setAnalyticsOpen, openTestDialog,
-    handleToggleProvider, handleCopyProvider, openModal, handleDeleteProvider,
-    handleUpdateWeight, buildSubChannelProvider, handleToggleSubChannel,
-    openSubChannelEdit, handleDeleteSubChannel,
-    selected, toggleSelected, batchBusy, selecting,
-  };
-  const ProviderCard = useMemo(() => ({ p, idx }: { p: any; idx: number }) => {
-    const {
-      getProviderAnalyticsName, setAnalyticsProvider, setAnalyticsOpen, openTestDialog,
-      handleToggleProvider, handleCopyProvider, openModal, handleDeleteProvider,
-      handleUpdateWeight, buildSubChannelProvider, handleToggleSubChannel,
-      openSubChannelEdit, handleDeleteSubChannel,
-      selected, toggleSelected, batchBusy, selecting,
-    } = cardActionsRef.current;
-    const isEnabled = p.enabled !== false;
-    const groups = Array.isArray(p.groups) ? p.groups : p.group ? [p.group] : ['default'];
-    const plugins = p.preferences?.enabled_plugins || [];
-    const weight = p.preferences?.weight ?? p.weight ?? 0;
 
+  // 桌面与手机共用同一行。筛选、排序只改变显示顺序，操作始终使用原始渠道下标。
+  const renderRow = ({ p, idx }: ProviderListItem, subIdx?: number) => {
+    const sub = subIdx === undefined ? null : p.sub_channels[subIdx];
+    const item = sub ?? p;
+    const name = sub ? sub.remark || sub.engine || '子渠道' : p.provider;
+    const enabled = item.enabled !== false;
+    const engine = item.engine || p.engine || 'openai';
+    const groups = Array.isArray(p.groups) ? p.groups : [p.group || 'default'];
+    const group = sub ? '继承' : groups.join('、');
+    const weight = getProviderWeight(p);
+    const models = countProviderModels(item.model ?? item.models);
+    const inherited = sub && !Array.isArray(sub.preferences?.enabled_plugins);
+    const plugins = ((inherited ? p : item).preferences?.enabled_plugins || []).length;
+    const matched = getMatchedModels(item);
+    const summary = [engine, !sub && p.remark].filter(Boolean).join(' · ');
+    const edit = (tab: 'basic' | 'keys' | 'models' | 'routing' = 'basic') => subIdx === undefined
+      ? openModal(p, idx, tab) : openSubChannelEdit(idx, subIdx, tab);
+    const test = () => {
+      const target = subIdx === undefined ? p : buildSubChannelProvider(idx, subIdx);
+      if (target) openTestDialog(target);
+    };
+    const checked = selecting && !sub && selected.has(p.provider);
     return (
-      <div className={`bg-card border border-border rounded-xl p-4 ${!isEnabled && 'opacity-60'}`}>
-        <div className="flex items-start justify-between mb-3">
-          <div className="flex items-center gap-3">
-            {selecting && <input type="checkbox" className={batchCheckboxClass} aria-label={`选择渠道 ${p.provider}`} checked={selected.has(p.provider)} disabled={batchBusy} onChange={() => toggleSelected(p.provider)} />}
-            <ProviderLogo name={p.provider} engine={p.engine} baseUrl={p.base_url} />
-            <div>
-              <div className={`font-medium ${isEnabled ? 'text-foreground' : 'text-muted-foreground'}`}>{p.provider}</div>
-              <div className="text-xs text-muted-foreground font-mono">{p.engine || 'openai'}</div>
-              {p.remark && (
-                <div className="mt-1 text-xs text-muted-foreground break-words whitespace-pre-wrap max-w-full">
-                  {p.remark}
-                </div>
-              )}
-            </div>
-          </div>
-          <span className={`inline-flex items-center gap-1 px-2 py-1 rounded-full text-xs font-medium ${isEnabled ? 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-500' : 'bg-red-500/10 text-red-600 dark:text-red-500'}`}>
-            {isEnabled ? <CheckCircle2 className="w-3 h-3" /> : <X className="w-3 h-3" />}
-            {isEnabled ? '启用' : '禁用'}
-          </span>
-        </div>
-
-        <div className="flex flex-wrap gap-1 mb-3">
-          {groups.map((g: string, i: number) => (
-            <span key={i} className="flex items-center gap-1 bg-muted text-foreground px-2 py-0.5 rounded text-xs"><Folder className="w-3 h-3" />{g}</span>
-          ))}
-          {plugins.length > 0 && (
-            <span className="bg-primary/10 text-primary px-2 py-0.5 rounded text-xs flex items-center gap-1"><Puzzle className="w-3 h-3" /> {plugins.length}</span>
-          )}
-        </div>
-
-        <div className="flex items-center justify-between pt-3 border-t border-border gap-2">
-          <div className="flex items-center gap-1.5 flex-shrink-0">
-            <span className="text-xs text-muted-foreground">权重:</span>
-            <input
-              type="number"
-              value={weight}
-              onChange={e => handleUpdateWeight(idx, parseInt(e.target.value) || 0)}
-              className="w-12 bg-muted border border-border rounded px-1.5 py-1 text-center font-mono text-xs text-foreground"
-            />
-          </div>
-          <div className="flex items-center gap-0.5 flex-shrink-0">
-            <button onClick={() => { setAnalyticsProvider(getProviderAnalyticsName(p)); setAnalyticsOpen(true); }} className="p-1.5 text-indigo-600 dark:text-indigo-400 hover:bg-indigo-500/10 rounded-md transition-colors" title="分析">
-              <BarChart3 className="w-4 h-4" />
-            </button>
-            <button onClick={() => openTestDialog(p)} className="p-1.5 text-blue-600 dark:text-blue-400 hover:bg-blue-500/10 rounded-md transition-colors" title="测试">
-              <Play className="w-4 h-4" />
-            </button>
-            <button onClick={() => handleToggleProvider(idx)} className={`p-1.5 rounded-md transition-colors ${isEnabled ? 'text-emerald-600 dark:text-emerald-500 hover:bg-emerald-500/10' : 'text-muted-foreground hover:bg-muted'}`} title={isEnabled ? '禁用' : '启用'}>
-              <Power className="w-4 h-4" />
-            </button>
-            <button onClick={() => handleCopyProvider(p)} className="p-1.5 text-muted-foreground hover:text-foreground hover:bg-muted rounded-md transition-colors" title="复制">
-              <Files className="w-4 h-4" />
-            </button>
-            <button onClick={() => openModal(p, idx)} className="p-1.5 text-muted-foreground hover:text-foreground hover:bg-muted rounded-md transition-colors" title="编辑">
-              <Edit className="w-4 h-4" />
-            </button>
-            <button onClick={() => handleDeleteProvider(idx)} className="p-1.5 text-red-600 dark:text-red-500 hover:bg-red-500/10 rounded-md transition-colors" title="删除">
-              <Trash2 className="w-4 h-4" />
-            </button>
+      <div className="provider-entry" key={sub ? `sub-${subIdx}` : 'main'} data-sub={!!sub || undefined}
+        data-disabled={!enabled || undefined} data-selected={checked || undefined}>
+        <div className="provider-identity">
+          {selecting && !sub && <input type="checkbox" aria-label={`选择渠道 ${name}`} checked={checked} disabled={batchBusy} onChange={() => toggleSelected(p.provider)} />}
+          {sub ? <span className="provider-elbow" aria-hidden="true" /> : <ProviderLogo name={p.provider} engine={p.engine} baseUrl={p.base_url} />}
+          <div className="min-w-0">
+            <button type="button" className="provider-name truncate" title={name} onClick={() => edit()}>{name}</button>
+            <small className="block truncate" title={summary}>{summary}<span className="provider-compact-group"> · {sub ? `${models} 模型` : group}</span></small>
+            {!!matched.length && <small className="provider-hit block truncate" title={matched.join('、')}>{matched.slice(0, 2).join('、')}{matched.length > 2 ? ` +${matched.length - 2}` : ''}</small>}
           </div>
         </div>
-
-        {/* 子渠道列表 */}
-        {(p.sub_channels || []).length > 0 && (
-          <div className="mt-3 pt-3 border-t border-border space-y-2">
-            <div className="text-[10px] text-muted-foreground font-medium uppercase tracking-wider">子渠道</div>
-            {(p.sub_channels || []).map((sub: any, subIdx: number) => {
-              const subEnabled = sub.enabled !== false;
-              const subModelCount = countProviderModels(sub.model ?? sub.models);
-              return (
-                <div key={subIdx} className={`flex items-center justify-between bg-muted/30 rounded-lg px-3 py-2 ${!subEnabled && 'opacity-50'}`}>
-                  <div className="flex items-center gap-2 min-w-0">
-                    <span className="text-muted-foreground text-xs">└</span>
-                    <div className="min-w-0">
-                      <div className="text-xs font-medium text-foreground truncate">{sub.remark || sub.engine || '?'}</div>
-                      <div className="text-[10px] text-muted-foreground">{subModelCount} 模型</div>
-                    </div>
-                    {!subEnabled && <span className="text-[10px] px-1.5 py-0.5 rounded bg-red-500/10 text-red-500 flex-shrink-0">禁用</span>}
-                  </div>
-                  <div className="flex items-center gap-0.5 flex-shrink-0">
-                    <button onClick={() => { const sp = buildSubChannelProvider(idx, subIdx); if (sp) openTestDialog(sp); }} className="p-1 text-blue-600 dark:text-blue-400 hover:bg-blue-500/10 rounded-md transition-colors" title="测试子渠道">
-                      <Play className="w-3.5 h-3.5" />
-                    </button>
-                    <button onClick={() => handleToggleSubChannel(idx, subIdx)} className={`p-1 rounded-md transition-colors ${subEnabled ? 'text-emerald-600 dark:text-emerald-500 hover:bg-emerald-500/10' : 'text-muted-foreground hover:bg-muted'}`} title={subEnabled ? '禁用' : '启用'}>
-                      <Power className="w-3.5 h-3.5" />
-                    </button>
-                    <button onClick={() => openSubChannelEdit(idx, subIdx)} className="p-1 text-muted-foreground hover:text-foreground hover:bg-muted rounded-md transition-colors" title="编辑子渠道">
-                      <Edit className="w-3.5 h-3.5" />
-                    </button>
-                    <button onClick={() => handleDeleteSubChannel(idx, subIdx)} className="p-1 text-red-600 dark:text-red-500 hover:bg-red-500/10 rounded-md transition-colors" title="删除子渠道">
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </button>
-                  </div>
-                </div>
-              );
-            })}
-          </div>
+        <span className="provider-group truncate" title={group}>{group}</span>
+        {sub ? <span className="provider-keys">共享</span> : (
+          <ProviderKeys name={name} keys={keySummaries[idx]} onClick={() => edit('keys')} />
         )}
+        <div className="provider-features">
+          <button type="button" title="模型" aria-label={`${name} 模型 ${models}`} onClick={() => edit('models')}>
+            <Boxes /><span>模型</span>{models}
+          </button>
+          <button type="button" title={inherited ? '继承主渠道插件' : '请求处理流水线'} aria-label={`${name} 插件 ${plugins}`} onClick={() => edit('routing')}>
+            <Puzzle /><span>插件</span>{plugins || '–'}
+          </button>
+        </div>
+        <div className="provider-weight">
+          <span>权重</span>
+          {sub ? sub.preferences?.weight ?? weight : <ProviderWeight name={name} value={weight} onSave={n => handleUpdateWeight(idx, n)} />}
+        </div>
+        <button type="button" className="provider-toggle plane-switch" role="switch" aria-checked={enabled} aria-label={`${name} 启用状态`}
+          title={enabled ? '禁用' : '启用'} onClick={() => subIdx === undefined ? handleToggleProvider(idx) : handleToggleSubChannel(idx, subIdx)}><span /></button>
+        <div className="provider-actions">
+          {!sub && <button type="button" title="分析" aria-label={`分析 ${name}`} onClick={() => {
+            setAnalyticsProvider(getProviderAnalyticsName(p)); setAnalyticsOpen(true);
+          }}><BarChart3 /></button>}
+          <button type="button" title={sub ? '测试子渠道' : '测试'} aria-label={`测试 ${name}`} onClick={test}><Play /></button>
+          <button type="button" title={sub ? '编辑子渠道' : '编辑'} aria-label={`编辑 ${name}`} onClick={() => edit()}><Edit /></button>
+          {!sub && <button type="button" className="provider-copy" title="复制为新渠道" aria-label={`复制 ${name} 为新渠道`}
+            onClick={() => handleCopyProvider(p)}><Files aria-hidden="true" /></button>}
+          <DropdownMenu.Root>
+            <DropdownMenu.Trigger title="更多操作" aria-label={`${name} 更多操作`}><MoreHorizontal /></DropdownMenu.Trigger>
+            <DropdownMenu.Portal>
+              <DropdownMenu.Content align="end" sideOffset={4} collisionPadding={8} className="provider-menu">
+                <DropdownMenu.Item className="provider-delete" onSelect={() => subIdx === undefined ? handleDeleteProvider(idx) : handleDeleteSubChannel(idx, subIdx)}>
+                  <Trash2 />{sub ? '删除子渠道' : '删除渠道'}
+                </DropdownMenu.Item>
+              </DropdownMenu.Content>
+            </DropdownMenu.Portal>
+          </DropdownMenu.Root>
+        </div>
       </div>
     );
-  }, []);
+  };
+  const renderProvider = (item: ProviderListItem) => (
+    <div key={`channel-${item.p.provider}`} className="provider-family">
+      {renderRow(item)}
+      {item.p.sub_channels?.map((_: unknown, index: number) => renderRow(item, index))}
+    </div>
+  );
 
+  if (loading) return <div className="provider-message" role="status">加载中…</div>;
+  if (!totalListItemCount) return <div className="provider-message">暂无渠道配置</div>;
 
+  const tools = (
+    <>
+      <div className="provider-search">
+        <Search aria-hidden="true" />
+        <input ref={search} type="search" aria-label="搜索渠道、备注、模型或路由" placeholder="搜索渠道、备注、模型或路由" value={filterKeyword}
+          onChange={event => changeSearch(event.target.value)} />
+        {hasActiveFilters && <output aria-label="筛选结果">{visibleListItemCount} / {totalListItemCount}</output>}
+        {filterKeyword ? <button type="button" aria-label="清空搜索" onClick={() => { changeSearch(''); search.current?.focus(); }}><X /></button> : <kbd>/</kbd>}
+      </div>
+      <button type="button" aria-label="筛选" aria-expanded={filtering} data-plane-active={filtering || undefined} disabled={batchBusy}
+        onClick={() => togglePanel('filters')}><SlidersHorizontal /><span>筛选</span>{filterCount > 0 && <b>{filterCount}</b>}</button>
+      <button id="provider-selection-toggle" type="button" aria-label="批量操作" aria-pressed={selecting} aria-expanded={selecting}
+        data-plane-active={selecting || undefined} disabled={batchBusy || (!selecting && !visibleNames.length)} onClick={() => togglePanel('batch')}>
+        <CheckSquare /><span>批量操作</span>
+      </button>
+    </>
+  );
+  const tabs = (
+    <>
+      {statuses.map(([value, label]) => (
+        <button key={value} type="button" data-plane-active={value === filterStatus || undefined} aria-pressed={value === filterStatus}
+          onClick={() => { if (value !== filterStatus) { setFilterStatus(value); clearSelection(); } }}>
+          {label}<span>{statusCounts[value]}</span>
+        </button>
+      ))}
+      <label className="provider-sort"><ArrowUpDown aria-hidden />
+        <PlaneSelect compact label="渠道排序" value={providerOrder}
+          onChange={value => setProviderOrder(value === 'name' ? 'name' : 'weight')}
+          options={[{ value: 'weight', label: '权重优先' }, { value: 'name', label: '名称排序' }]} />
+      </label>
+    </>
+  );
+  const showVirtual = !filterHealth && visibleListItemCount > visibleNames.length;
   return (
     <>
-      {/* ── Filter Bar ── */}
-      {!loading && totalListItemCount > 0 && (
-        <div className="grid grid-cols-2 items-center gap-2 lg:flex lg:flex-wrap">
-          {/* 搜索框 */}
-          <div className="relative col-span-2 min-w-0 lg:flex-1 lg:min-w-48">
-            <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground pointer-events-none" />
-            <input
-              type="text"
-              value={filterKeyword}
-              onChange={e => setFilterKeyword(e.target.value)}
-              placeholder="搜索渠道名、备注、模型名…"
-              className="w-full bg-background border border-border rounded-lg pl-9 pr-8 py-2 text-sm text-foreground placeholder:text-muted-foreground focus:border-primary outline-none"
-            />
-            {filterKeyword && (
-              <button
-                onClick={() => setFilterKeyword('')}
-                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
-              >
-                <XCircle className="w-4 h-4" />
-              </button>
-            )}
-          </div>
-
-          {/* 引擎筛选 */}
-          <select
-            value={filterEngine}
-            onChange={e => setFilterEngine(e.target.value)}
-            className="bg-background border border-border rounded-lg px-3 py-2 text-sm text-foreground min-w-[120px]"
-          >
-            <option value="">全部引擎</option>
-            {availableEngines.map(eng => (
-              <option key={eng} value={eng}>{eng}</option>
-            ))}
-          </select>
-
-          {/* 分组筛选 */}
-          <select
-            value={filterGroup}
-            onChange={e => setFilterGroup(e.target.value)}
-            className="bg-background border border-border rounded-lg px-3 py-2 text-sm text-foreground min-w-[120px]"
-          >
-            <option value="">全部分组</option>
-            {availableGroups.map(g => (
-              <option key={g} value={g}>{g}</option>
-            ))}
-          </select>
-
-          {/* 状态筛选 */}
-          <select
-            value={filterStatus}
-            onChange={e => setFilterStatus(e.target.value as '' | 'enabled' | 'disabled')}
-            className="bg-background border border-border rounded-lg px-3 py-2 text-sm text-foreground min-w-[100px]"
-          >
-            <option value="">全部状态</option>
-            <option value="enabled">已启用</option>
-            <option value="disabled">已禁用</option>
-          </select>
-
-          <button id="provider-selection-toggle" type="button" disabled={batchBusy || !visibleNames.length} aria-pressed={selecting} onClick={() => { setSelecting(value => !value); setSelected(new Set()); }} className={`${batchButtonClass} text-muted-foreground ${selecting ? 'border-primary/40 bg-primary/5 text-primary' : ''}`}>{selecting ? '退出选择' : '选择'}</button>
-
-          {/* 清除筛选 */}
-          {hasActiveFilters && (
-            <button
-              onClick={() => { setFilterKeyword(''); setFilterEngine(''); setFilterGroup(''); setFilterStatus(''); }}
-              className="flex items-center gap-1 px-3 py-2 text-xs text-muted-foreground hover:text-foreground bg-muted hover:bg-muted/80 rounded-lg transition-colors flex-shrink-0"
-            >
-              <X className="w-3 h-3" /> 清除
-            </button>
-          )}
+      <PlaneUnion className="provider-tools" header={tools} notch={filtering && filterCount ? 22 : 0}>
+        {filtering && <div className="provider-filters">
+          <label>引擎<PlaneSelect searchable label="引擎" value={filterEngine} onChange={setFilterEngine}
+            options={[{ value: '', label: '全部引擎' }, ...availableEngines]} /></label>
+          <label>分组<PlaneSelect searchable label="分组" value={filterGroup} onChange={setFilterGroup}
+            options={[{ value: '', label: '全部分组' }, ...availableGroups]} /></label>
+          <label>密钥状态<PlaneSelect label="密钥状态" value={filterHealth} onChange={value => setFilterHealth(value as CoreProps['filterHealth'])}
+            options={[{ value: '', label: '全部密钥状态' }, { value: 'ok', label: '正常' }, { value: 'issue', label: '异常' }]} /></label>
+          <button type="button" onClick={clearFilters} disabled={!hasActiveFilters}><RotateCcw />重置</button>
+        </div>}
+        {/* 关闭面板后保留结果对话框和焦点回退目标。 */}
+        <div className={selecting ? 'provider-batch' : 'hidden'}>
+          <span aria-live="polite">已选 {selectedNames.length} / {visibleNames.length}</span>
+          <button type="button" aria-label={allSelected ? '全不选' : '全选当前筛选渠道'} title="包含折叠渠道" disabled={batchBusy || !visibleNames.length}
+            onClick={() => allSelected ? clearSelection() : setSelected(new Set(visibleNames))}>{allSelected ? '全不选' : '全选'}</button>
+          <button type="button" aria-label="取消渠道选择" disabled={batchBusy} onClick={() => togglePanel(null)}>取消</button>
+          <ProviderBatchActions providers={providers} selectedNames={selectedNames} token={token} refresh={refreshProviders} busy={batchBusy} setBusy={setBatchBusy} clearSelection={clearSelection} />
         </div>
-      )}
-
-      {/* 筛选结果统计 */}
-      {!loading && hasActiveFilters && (
-        <div className="text-xs text-muted-foreground">
-          筛选结果：{visibleListItemCount}/{totalListItemCount} 个条目
-          {filterKeyword && visibleListItemCount > 0 && (
-            <span className="ml-2 text-primary">含模型名或链条匹配</span>
-          )}
-        </div>
-      )}
-
-      {/* Keep the action component mounted while refresh/clearSelection runs so its result dialog survives. */}
-      <div className={selecting ? 'fixed inset-x-0 bottom-0 z-40 flex flex-wrap items-center gap-2 border-t border-border bg-background/95 p-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] shadow-lg backdrop-blur-md md:static md:border-0 md:border-b md:bg-transparent md:px-0 md:py-2 md:shadow-none md:backdrop-blur-none' : 'hidden'}>
-        <span className="mr-auto text-sm font-medium" aria-live="polite">已选 {selectedNames.length} 个</span>
-        <button type="button" aria-label="全选当前筛选渠道" title="选择当前筛选结果，包含折叠渠道" disabled={batchBusy || !visibleNames.length} onClick={() => setSelected(new Set(visibleNames))} className={batchButtonClass}>全选</button>
-        <button type="button" aria-label="取消渠道选择" disabled={batchBusy} onClick={() => { setSelecting(false); setSelected(new Set()); }} className={batchButtonClass}>取消</button>
-        <div className="w-full md:w-auto"><ProviderBatchActions providers={providers} selectedNames={selectedNames} token={token} refresh={refreshProviders} busy={batchBusy} setBusy={setBatchBusy} clearSelection={() => setSelected(new Set())} /></div>
-      </div>
-      <div className={selecting ? 'pb-[calc(10rem_+_env(safe-area-inset-bottom))] md:pb-0' : ''}>
+      </PlaneUnion>
+      {showVirtual && <div className="provider-virtual">
+        <div className="md:hidden">{renderMobileVirtualRoutesAccordion()}</div>
+        <table className="hidden md:table w-full table-fixed"><tbody>{renderDesktopVirtualRoutesAccordionRows()}</tbody></table>
+      </div>}
       <div id="channel-provider-list">
-      {/* Mobile Card List */}
-      <div className="md:hidden space-y-4">
-        {loading ? (
-          <div className="p-8 text-center text-muted-foreground">加载中...</div>
-        ) : visibleListItemCount === 0 ? (
-          <div className="p-12 text-center text-muted-foreground">{totalListItemCount === 0 ? '暂无渠道配置，点击上方按钮添加。' : '没有符合筛选条件的渠道。'}</div>
-        ) : (
-          <>
-            {renderMobileVirtualRoutesAccordion()}
-            {segments.map((seg, si) => seg.type === 'active' ? (
-              <ProviderCard key={`a-${seg.item.idx}-${seg.item.p.provider || si}`} p={seg.item.p} idx={seg.item.idx} />
-            ) : (
-              <div key={`i-${seg.startIndex}`} className="border border-border rounded-xl overflow-hidden">
-                <button onClick={() => toggleInactiveGroup(seg.startIndex)} className="w-full flex items-center justify-between px-4 py-3 bg-muted/30 hover:bg-muted/50 transition-colors text-sm">
-                  <span className="text-muted-foreground">不活跃渠道 ({seg.items.length})</span>
-                  <span className="text-xs text-muted-foreground">{expandedInactiveGroups.has(seg.startIndex) ? '▲' : '▼'}</span>
-                </button>
-                {expandedInactiveGroups.has(seg.startIndex) && (
-                  <div className="space-y-4 p-2 opacity-70">
-                    {seg.items.map(({ p, idx }) => <ProviderCard key={idx} p={p} idx={idx} />)}
-                  </div>
-                )}
+        <PlaneUnion className="provider-table" header={tabs} animate>
+          {visibleNames.length > 0 ? (
+            <>
+              <div className="provider-columns" aria-hidden="true">
+                <span>渠道名称</span><span>分组</span><span>可用密钥</span><span>模型 / 插件</span><span>权重</span><span>状态</span><span>操作</span>
               </div>
-            ))}
-          </>
-        )}
-      </div>
-
-      {/* Desktop Table */}
-      <div className="hidden md:block bg-card border border-border rounded-xl overflow-hidden">
-        {loading ? (
-          <div className="p-8 text-center text-muted-foreground">加载中...</div>
-        ) : visibleListItemCount === 0 ? (
-          <div className="p-12 text-center text-muted-foreground">{totalListItemCount === 0 ? '暂无渠道配置，点击右上角添加。' : '没有符合筛选条件的渠道。'}</div>
-        ) : (
-          <table className="w-full text-left border-collapse table-fixed">
-            <thead className="bg-muted border-b border-border text-muted-foreground text-sm font-medium">
-              <tr>
-                <th className="px-4 py-3 w-[18%]">名称</th>
-                <th className="px-4 py-3 w-[15%]">分组 / 类型</th>
-                <th className="px-4 py-3 w-[8%] text-center">Keys</th>
-                <th className="px-4 py-3 w-[10%]">模型 / 插件</th>
-                <th className="px-4 py-3 w-[10%] text-center">状态</th>
-                <th className="px-4 py-3 w-[10%] text-center">权重</th>
-                <th className="px-4 py-3 w-[29%] text-right">操作</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-border text-sm">
-              {renderDesktopVirtualRoutesAccordionRows()}
-              {(() => {
-                const rows: any[] = [];
-                segments.forEach((seg) => {
-                  if (seg.type === 'active') {
-                    rows.push({ p: seg.item.p, idx: seg.item.idx, inactive: false });
-                  } else {
-                    rows.push({ type: 'collapse-btn', startIndex: seg.startIndex, count: seg.items.length });
-                    if (expandedInactiveGroups.has(seg.startIndex)) {
-                      seg.items.forEach(item => rows.push({ p: item.p, idx: item.idx, inactive: true }));
-                    }
-                  }
-                });
-                return rows.map((row, ri) => {
-                  if (row.type === 'collapse-btn') {
-                    return (
-                      <tr key={`ig-${row.startIndex}`}>
-                        <td colSpan={7} className="p-0">
-                          <button onClick={() => toggleInactiveGroup(row.startIndex)} className="w-full flex items-center justify-between px-4 py-2 bg-muted/20 hover:bg-muted/40 transition-colors">
-                            <span className="text-muted-foreground text-xs">不活跃渠道 ({row.count})</span>
-                            <span className="text-xs text-muted-foreground">{expandedInactiveGroups.has(row.startIndex) ? '▲' : '▼'}</span>
-                          </button>
-                        </td>
-                      </tr>
-                    );
-                  }
-                  const { p, idx, inactive: isInactive } = row;
-                  const isEnabled = p.enabled !== false;
-                  const groups = Array.isArray(p.groups) ? p.groups : p.group ? [p.group] : ['default'];
-                  const plugins = p.preferences?.enabled_plugins || [];
-                  const weight = p.preferences?.weight ?? p.weight ?? 0;
-
-                  // Key 统计
-                  const apiRaw = Array.isArray(p.api) ? p.api : (typeof p.api === 'string' && p.api.trim() ? [p.api] : []);
-                  const totalKeys = apiRaw.length;
-                  const configDisabledKeys = apiRaw.filter((k: any) => {
-                    if (typeof k === 'string') return k.startsWith('!');
-                    if (k && typeof k === 'object') { const key = Object.keys(k)[0] || ''; return key.startsWith('!'); }
-                    return false;
-                  }).length;
-                  const rtStatus = runtimeKeyStatus[p.provider];
-                  const rtDisabledCount = rtStatus?.auto_disabled?.length || 0;
-                  const enabledKeys = totalKeys - configDisabledKeys;
-                  const effectiveEnabled = Math.max(0, enabledKeys - rtDisabledCount);
-                  const hasKeyIssue = configDisabledKeys > 0 || rtDisabledCount > 0;
-
-                  // 模型名匹配高亮
-                  const matchedModels = getMatchedModels(p);
-
-                  return (<Fragment key={p.provider}>
-                  <tr key={idx} className={`transition-colors ${isInactive ? 'opacity-50' : ''} ${isEnabled ? 'hover:bg-muted/50' : 'bg-muted/30 opacity-60'}`}>
-                    <td className="px-4 py-3">
-                      <div className="flex items-center gap-2">
-                        {selecting && <input type="checkbox" className={batchCheckboxClass} aria-label={`选择渠道 ${p.provider}`} checked={selected.has(p.provider)} disabled={batchBusy} onChange={() => toggleSelected(p.provider)} />}
-                        <ProviderLogo name={p.provider} engine={p.engine} baseUrl={p.base_url} />
-                        <div className="min-w-0">
-                          <div className={`font-medium truncate ${isEnabled ? 'text-foreground' : 'text-muted-foreground'}`}>{p.provider}</div>
-                          {p.remark && (
-                            <div className="text-xs text-muted-foreground truncate max-w-xs" title={p.remark}>
-                              {p.remark}
-                            </div>
-                          )}
-                          {matchedModels.length > 0 && (
-                            <div className="flex flex-wrap gap-0.5 mt-0.5">
-                              {matchedModels.slice(0, 2).map((m, i) => (
-                                <span key={i} className="text-[10px] font-mono px-1 py-px rounded bg-primary/10 text-primary truncate max-w-[120px]" title={m}>{m}</span>
-                              ))}
-                              {matchedModels.length > 2 && <span className="text-[10px] text-muted-foreground">+{matchedModels.length - 2}</span>}
-                            </div>
-                          )}
-                        </div>
-                      </div>
-                    </td>
-                    <td className="px-4 py-3">
-                      <div className="flex flex-col gap-1">
-                        <div className="flex gap-1 flex-wrap">
-                          {groups.slice(0, 2).map((g: string, i: number) => (
-                            <span key={i} className="bg-muted text-foreground px-1.5 py-0.5 rounded text-xs truncate max-w-[80px]" title={g}>{g}</span>
-                          ))}
-                          {groups.length > 2 && <span className="text-xs text-muted-foreground">+{groups.length - 2}</span>}
-                        </div>
-                        <span className="text-xs text-muted-foreground font-mono">{p.engine || 'openai'}</span>
-                      </div>
-                    </td>
-                    <td className="px-4 py-3 text-center">
-                      {totalKeys > 0 ? (
-                        <span
-                          className={`text-xs font-mono px-1.5 py-0.5 rounded ${
-                            hasKeyIssue ? 'bg-orange-500/10 text-orange-600 dark:text-orange-400' : 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-500'
-                          }`}
-                          title={`可用: ${effectiveEnabled} / 总计: ${totalKeys}${configDisabledKeys > 0 ? ` (配置禁用: ${configDisabledKeys})` : ''}${rtDisabledCount > 0 ? ` (自动禁用: ${rtDisabledCount})` : ''}`}
-                        >
-                          {effectiveEnabled}/{totalKeys}
-                        </span>
-                      ) : (
-                        <span className="text-muted-foreground/50">—</span>
-                      )}
-                    </td>
-                    <td className="px-4 py-3">
-                      {plugins.length > 0 ? (
-                        <span className="bg-primary/10 text-primary px-1.5 py-0.5 rounded text-xs">
-                          {plugins.length} 个
-                        </span>
-                      ) : <span className="text-muted-foreground/50">—</span>}
-                    </td>
-                    <td className="px-4 py-3 text-center">
-                      <span className={`inline-flex items-center justify-center w-6 h-6 rounded-full ${isEnabled ? 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-500' : 'bg-red-500/10 text-red-600 dark:text-red-500'}`} title={isEnabled ? '已启用' : '已禁用'}>
-                        {isEnabled ? <CheckCircle2 className="w-4 h-4" /> : <X className="w-4 h-4" />}
-                      </span>
-                    </td>
-                    <td className="px-4 py-3 text-center">
-                      <input
-                        type="number"
-                        value={weight}
-                        onChange={e => handleUpdateWeight(idx, parseInt(e.target.value) || 0)}
-                        onClick={e => e.stopPropagation()}
-                        className="w-14 bg-muted border border-border rounded px-1 py-1 text-center font-mono text-sm text-foreground focus:border-primary outline-none"
-                      />
-                    </td>
-                    <td className="px-4 py-3 text-right">
-                      <div className="flex items-center justify-end gap-1">
-                        <button onClick={() => { setAnalyticsProvider(getProviderAnalyticsName(p)); setAnalyticsOpen(true); }} className="p-1.5 text-indigo-600 dark:text-indigo-400 hover:bg-indigo-500/10 rounded-md transition-colors" title="分析">
-                          <BarChart3 className="w-4 h-4" />
-                        </button>
-                        <button onClick={() => openTestDialog(p)} className="p-1.5 text-blue-600 dark:text-blue-400 hover:bg-blue-500/10 rounded-md transition-colors" title="测试">
-                          <Play className="w-4 h-4" />
-                        </button>
-                        <button onClick={() => handleToggleProvider(idx)} className={`p-1.5 rounded-md transition-colors ${isEnabled ? 'text-emerald-600 dark:text-emerald-500 hover:bg-emerald-500/10' : 'text-muted-foreground hover:bg-muted'}`} title={isEnabled ? '禁用' : '启用'}>
-                          <Power className="w-4 h-4" />
-                        </button>
-                        <button onClick={() => handleCopyProvider(p)} className="p-1.5 text-muted-foreground hover:text-foreground hover:bg-muted rounded-md transition-colors" title="复制">
-                          <Files className="w-4 h-4" />
-                        </button>
-                        <button onClick={() => openModal(p, idx)} className="p-1.5 text-muted-foreground hover:text-foreground hover:bg-muted rounded-md transition-colors" title="编辑">
-                          <Edit className="w-4 h-4" />
-                        </button>
-                        <button onClick={() => handleDeleteProvider(idx)} className="p-1.5 text-red-600 dark:text-red-500 hover:bg-red-500/10 rounded-md transition-colors" title="删除">
-                          <Trash2 className="w-4 h-4" />
-                        </button>
-                      </div>
-                    </td>
-                  </tr>
-                  {/* 子渠道二级行 */}
-                  {(p.sub_channels || []).map((sub: any, subIdx: number) => {
-                    const subEnabled = sub.enabled !== false;
-                    const subModelCount = countProviderModels(sub.model ?? sub.models);
-                    const subPlugins = sub.preferences?.enabled_plugins || [];
-                    return (
-                      <tr key={`${idx}-sub-${subIdx}`} className={`transition-colors bg-muted/20 ${!subEnabled && 'opacity-50'}`}>
-                        <td className="px-4 py-2 pl-10" colSpan={1}>
-                          <div className="flex items-center gap-2">
-                            <span className="text-muted-foreground text-xs">└</span>
-                            <span className="text-xs font-medium text-foreground">{sub.remark || sub.engine || '?'}</span>
-                            <span className="text-[10px] text-muted-foreground">({subModelCount} 模型)</span>
-                          </div>
-                        </td>
-                        <td className="px-4 py-2">
-                          <span className="text-xs text-muted-foreground font-mono">{sub.remark || sub.engine || '-'}</span>
-                        </td>
-                        <td className="px-4 py-2 text-center">
-                          <span className="text-xs text-muted-foreground">共享</span>
-                        </td>
-                        <td className="px-4 py-2">
-                          {subPlugins.length > 0 ? (
-                            <span className="bg-primary/10 text-primary px-1.5 py-0.5 rounded text-[10px]">{subPlugins.length}</span>
-                          ) : <span className="text-[10px] text-muted-foreground">继承</span>}
-                        </td>
-                        <td className="px-4 py-2 text-center">
-                          <span className={`inline-flex items-center justify-center w-5 h-5 rounded-full ${subEnabled ? 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-500' : 'bg-red-500/10 text-red-600 dark:text-red-500'}`}>
-                            {subEnabled ? <CheckCircle2 className="w-3.5 h-3.5" /> : <X className="w-3.5 h-3.5" />}
-                          </span>
-                        </td>
-                        <td className="px-4 py-2 text-center">
-                          <span className="text-xs text-muted-foreground">{sub.preferences?.weight ?? '—'}</span>
-                        </td>
-                        <td className="px-4 py-2 text-right">
-                          <div className="flex items-center justify-end gap-1">
-                            <button onClick={() => { const sp = buildSubChannelProvider(idx, subIdx); if (sp) openTestDialog(sp); }} className="p-1 text-blue-600 dark:text-blue-400 hover:bg-blue-500/10 rounded-md transition-colors" title="测试子渠道">
-                              <Play className="w-3.5 h-3.5" />
-                            </button>
-                            <button onClick={() => handleToggleSubChannel(idx, subIdx)} className={`p-1 rounded-md transition-colors ${subEnabled ? 'text-emerald-600 dark:text-emerald-500 hover:bg-emerald-500/10' : 'text-muted-foreground hover:bg-muted'}`} title={subEnabled ? '禁用' : '启用'}>
-                              <Power className="w-3.5 h-3.5" />
-                            </button>
-                            <button onClick={() => openSubChannelEdit(idx, subIdx)} className="p-1 text-muted-foreground hover:text-foreground hover:bg-muted rounded-md transition-colors" title="编辑子渠道">
-                              <Edit className="w-3.5 h-3.5" />
-                            </button>
-                            <button onClick={() => handleDeleteSubChannel(idx, subIdx)} className="p-1 text-red-600 dark:text-red-500 hover:bg-red-500/10 rounded-md transition-colors" title="删除子渠道">
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
-                          </div>
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </Fragment>
-                );
-              });
-              })()}
-            </tbody>
-          </table>
-        )}
-      </div>
-      </div>
+              {segments.map(segment => {
+                if (segment.type === 'active') return renderProvider(segment.item);
+                const expanded = expandedInactiveGroups.has(segment.startIndex);
+                return <div key={`inactive-${segment.startIndex}`} className="provider-inactive">
+                  <button type="button" aria-expanded={expanded} onClick={() => toggleInactiveGroup(segment.startIndex)}>
+                    {expanded ? <ChevronDown /> : <ChevronRight />}不活跃渠道 ({segment.items.length})
+                  </button>
+                  {expanded && segment.items.map(renderProvider)}
+                </div>;
+              })}
+            </>
+          ) : <div className="provider-message">{showVirtual ? '仅匹配到虚拟模型' : '没有符合筛选条件的渠道'}
+            {hasActiveFilters && <button type="button" onClick={clearFilters}>清除筛选</button>}
+          </div>}
+        </PlaneUnion>
       </div>
     </>
   );

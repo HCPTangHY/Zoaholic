@@ -1,6 +1,8 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
-import { useEffect, useMemo, useState, type Dispatch, type DragEvent, type ReactNode, type SetStateAction } from 'react';
-import { ArrowRight, Edit, GripVertical, Link2, Play, Power, Server, Trash2 } from 'lucide-react';
+import { useMemo, useState, type Dispatch, type DragEvent, type ReactNode, type SetStateAction } from 'react';
+import { ChevronDown, ChevronUp, Edit, GripVertical, Link2, Play, Plus, Trash2 } from 'lucide-react';
+import * as Switch from '@radix-ui/react-switch';
+import { PlaneUnion } from '../components/PlaneUnion';
 
 import { apiFetch } from '../../../lib/api';
 import { toastError, toastSuccess, toastWarning, fmtErr } from '../../../components/Toast';
@@ -134,11 +136,12 @@ export function useVirtualModels(params: UseVirtualModelsParams): UseVirtualMode
     openTestDialog,
   } = params;
 
-  const [virtualModels, setVirtualModels] = useState<Record<string, VirtualModelConfig>>({});
+  const [snapshotVersion, setSnapshotVersion] = useState(loadedVirtualModelsVersion);
+  const [virtualModels, setVirtualModels] = useState(loadedVirtualModels);
   const [virtualDraftName, setVirtualDraftName] = useState('');
   const [virtualDraftEnabled, setVirtualDraftEnabled] = useState(true);
   const [virtualModelsDirty, setVirtualModelsDirty] = useState(false);
-  const [expandedVirtualModels, setExpandedVirtualModels] = useState<Set<string>>(() => new Set());
+  const [expandedVirtualModels, setExpandedVirtualModels] = useState(() => new Set(Object.keys(loadedVirtualModels).slice(0, 1)));
   const [expandedVirtualProviders, setExpandedVirtualProviders] = useState<Set<string>>(() => new Set());
   const [virtualAddNodeTypes, setVirtualAddNodeTypes] = useState<Record<string, 'model' | 'channel'>>({});
   const [isVirtualModalOpen, setIsVirtualModalOpen] = useState(false);
@@ -148,14 +151,13 @@ export function useVirtualModels(params: UseVirtualModelsParams): UseVirtualMode
   const [isVirtualMobileProviderPanelOpen, setIsVirtualMobileProviderPanelOpen] = useState(false);
   const [isVirtualRoutesAccordionOpen, setIsVirtualRoutesAccordionOpen] = useState(false);
 
-  useEffect(() => {
-    // 修改原因：虚拟模型初始数据由核心 hook 的 /v1/api_config 请求提供，虚拟 hook 只负责本地编辑草稿。
-    // 修改方式：当核心 hook 的 loadedVirtualModelsVersion 增加时同步快照，并重置 dirty 标记。
-    // 目的：避免重复请求全局配置，同时让虚拟模型状态离开 useChannelsCore。
-    setVirtualModels(loadedVirtualModels || {});
-    setVirtualModelsDirty(false);
-    setExpandedVirtualModels(prev => prev.size > 0 ? prev : new Set(Object.keys(loadedVirtualModels || {}).slice(0, 1)));
-  }, [loadedVirtualModelsVersion, loadedVirtualModels]);
+  // 只有显式重载虚拟模型才更新快照，普通渠道刷新不重置编辑中的路由。
+  if (snapshotVersion !== loadedVirtualModelsVersion) {
+    setSnapshotVersion(loadedVirtualModelsVersion);
+    setVirtualModels(loadedVirtualModels);
+    if (!isVirtualModalOpen) setVirtualModelsDirty(false);
+    if (!expandedVirtualModels.size) setExpandedVirtualModels(new Set(Object.keys(loadedVirtualModels).slice(0, 1)));
+  }
 
   const getVirtualProviderWeight = (provider: any): number => {
     // 修改原因：左侧渠道面板要求按 preferences.weight 降序展示，并把禁用渠道放到底部。
@@ -255,8 +257,7 @@ export function useVirtualModels(params: UseVirtualModelsParams): UseVirtualMode
         .filter(node => node.value)
         .map(node => {
           if (node.type === 'channel' && node.model) return node;
-          const { model: _unused, ...rest } = node;
-          return rest;
+          return { type: node.type, value: node.value };
         });
       cleaned[name] = { enabled: config.enabled !== false, chain };
     });
@@ -465,6 +466,7 @@ export function useVirtualModels(params: UseVirtualModelsParams): UseVirtualMode
   };
 
   const insertVirtualEditorNode = (node: VirtualModelChainNode, insertIndex?: number) => {
+    if (insertIndex == null) setIsVirtualMobileProviderPanelOpen(false);
     updateVirtualEditorChainDraft(prev => {
       const next = [...prev];
       const targetIndex = insertIndex == null ? next.length : Math.max(0, Math.min(insertIndex, next.length));
@@ -576,19 +578,20 @@ export function useVirtualModels(params: UseVirtualModelsParams): UseVirtualMode
     // 修改方式：把渠道面板折叠分支放入虚拟 hook 渲染函数，继续使用同一套 providerPanelItems 和拖拽函数。
     // 目的：让虚拟模型组件只负责 JSX 组合，交互状态由专用 hook 维护。
     return (
-      <div className="space-y-2">
-        <div className="text-[10px] text-muted-foreground text-center">{virtualProviderPanelItems.length}</div>
+      <div className="vm-rail">
+        <span>{virtualProviderPanelItems.length}</span>
         {virtualProviderPanelItems.length === 0 ? (
-          <div className="text-[10px] text-muted-foreground text-center border border-dashed border-border rounded-lg px-1 py-3">无</div>
+          <span>无</span>
         ) : virtualProviderPanelItems.map(provider => {
           const providerName = String(provider?.provider || '未命名渠道');
           const isSubChannel = provider?._is_sub_channel === true;
           return (
             <div key={providerName} draggable onDragStart={e => handlePanelChannelDragStart(e, providerName)} className="relative">
-              <button type="button" onClick={() => insertVirtualEditorNode({ type: 'channel', value: providerName })} className={`w-full h-11 rounded-lg border bg-background hover:bg-purple-500/10 flex items-center justify-center transition-colors ${isSubChannel ? 'border-cyan-500/30' : 'border-border'}`} title={`添加渠道节点：${providerName}`}>
+              <button type="button" onClick={() => insertVirtualEditorNode({ type: 'channel', value: providerName })}
+                title={`添加渠道节点：${providerName}`} aria-label={`添加渠道节点：${providerName}`}>
                 <ProviderLogo name={providerName} engine={provider?.engine} baseUrl={provider?.base_url} />
               </button>
-              {isSubChannel && <span className="absolute -right-0.5 -top-0.5 w-2 h-2 rounded-full bg-cyan-500" />}
+              {isSubChannel && <span className="vm-child-mark" aria-hidden />}
             </div>
           );
         })}
@@ -598,40 +601,40 @@ export function useVirtualModels(params: UseVirtualModelsParams): UseVirtualMode
 
   const renderVirtualProviderPanelList = () => {
     return (
-      <div className="space-y-2">
+      <div className="vm-provider-list">
         {virtualProviderPanelItems.length === 0 ? (
-          <div className="text-sm text-muted-foreground text-center border border-dashed border-border rounded-lg p-4">暂无可用渠道。</div>
+          <div className="vm-empty">暂无可用渠道</div>
         ) : virtualProviderPanelItems.map(provider => {
           const providerName = String(provider?.provider || '未命名渠道');
           const isSubChannel = provider?._is_sub_channel === true;
           const parentProviderName = String(provider?._parent_provider || '').trim();
           const isExpanded = expandedVirtualProviders.has(providerName);
           const weight = getProviderWeight(provider);
-          const modelOptions = getProviderModelOptions(provider);
+          const modelOptions = isExpanded ? getProviderModelOptions(provider) : [];
+          const detail = isSubChannel ? `子渠道 · ${parentProviderName}` : `${provider?.engine || 'openai'} · 权重 ${weight}`;
           return (
-            <div key={providerName} draggable onDragStart={e => handlePanelChannelDragStart(e, providerName)} className={`border rounded-lg bg-background transition-colors ${isSubChannel ? 'ml-2 border-cyan-500/30' : 'border-border'}`}>
-              <div className="flex items-center gap-2 px-2.5 py-2">
-                <GripVertical className="w-3.5 h-3.5 text-muted-foreground cursor-grab flex-shrink-0" />
-                <button type="button" onClick={() => toggleVirtualProviderExpanded(providerName)} className="flex-1 min-w-0 flex items-center gap-2 text-left">
+            <div key={providerName} className="vm-provider" data-child={isSubChannel} data-expanded={isExpanded}>
+              <div className="vm-provider-head" draggable onDragStart={e => handlePanelChannelDragStart(e, providerName)}>
+                <GripVertical size={14} aria-hidden />
+                <button type="button" onClick={() => toggleVirtualProviderExpanded(providerName)} aria-expanded={isExpanded}
+                  className="vm-provider-name" title={`${providerName} · ${detail}`}>
                   <ProviderLogo name={providerName} engine={provider?.engine} baseUrl={provider?.base_url} />
-                  <div className="min-w-0 flex-1">
-                    <div className="text-xs font-medium text-foreground truncate">{providerName}</div>
-                    <div className="text-[10px] text-muted-foreground truncate">{isSubChannel ? `子渠道 · ${parentProviderName}` : `${provider?.engine || 'openai'} · 权重 ${weight}`}</div>
-                  </div>
-                  <span className="text-[10px] text-muted-foreground">{isExpanded ? '▲' : '▼'}</span>
+                  <span className="truncate">{providerName}</span>
+                  {isExpanded ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
                 </button>
-                <button type="button" onClick={() => insertVirtualEditorNode({ type: 'channel', value: providerName })} className="text-[11px] px-1.5 py-0.5 rounded bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 hover:bg-emerald-500/20" title="添加渠道节点">+</button>
+                <button type="button" className="vm-icon" title="添加渠道节点" aria-label={`添加渠道节点：${providerName}`}
+                  onClick={() => insertVirtualEditorNode({ type: 'channel', value: providerName })}><Plus size={16} /></button>
               </div>
               {isExpanded && (
-                <div className="border-t border-border px-2.5 py-2 space-y-1.5">
-                  {modelOptions.length === 0 ? (
-                    <div className="text-[11px] text-muted-foreground italic">暂无模型</div>
-                  ) : modelOptions.map(option => (
-                    <div key={`${providerName}-${option.displayName}-${option.upstreamName}`} draggable onDragStart={e => handlePanelModelDragStart(e, option.displayName)} className="flex items-center gap-1.5 text-[11px] rounded bg-muted/50 px-2 py-1">
-                      <GripVertical className="w-3 h-3 text-muted-foreground cursor-grab flex-shrink-0" />
-                      <span className="font-mono text-foreground truncate flex-1" title={formatProviderModelOption(option)}>{formatProviderModelOption(option)}</span>
-                      <button type="button" onClick={() => insertVirtualEditorNode({ type: 'model', value: option.displayName })} className="text-primary hover:text-primary/80 flex-shrink-0" title="添加模型节点">+</button>
-                    </div>
+                <div className="vm-model-list">
+                  <div className="truncate" title={detail}>{detail}</div>
+                  {modelOptions.length === 0 ? <div>暂无模型</div> : modelOptions.map(option => (
+                    <button type="button" key={`${option.displayName}-${option.upstreamName}`} draggable
+                      onDragStart={e => handlePanelModelDragStart(e, option.displayName)}
+                      onClick={() => insertVirtualEditorNode({ type: 'model', value: option.displayName })}
+                      title={`添加模型节点：${formatProviderModelOption(option)}`}>
+                      <Plus size={14} />{formatProviderModelOption(option)}
+                    </button>
                   ))}
                 </div>
               )}
@@ -649,84 +652,59 @@ export function useVirtualModels(params: UseVirtualModelsParams): UseVirtualMode
     if (testProvider) openTestDialog(testProvider);
   };
 
-  const renderDesktopVirtualRoutesAccordionRows = () => {
-    if (filteredVirtualProviderEntries.length === 0) return null;
+  const renderVirtualRoutes = () => {
+    const entries = filteredVirtualProviderEntries;
+    if (!entries.length) return null;
+    const open = isVirtualRoutesAccordionOpen;
+    const header = (
+      <div className="vm-route-heading">
+        <button type="button" className="vm-route-trigger" aria-expanded={open} data-plane-active={open || undefined}
+          onClick={() => setIsVirtualRoutesAccordionOpen(prev => !prev)}>
+          <Link2 size={16} /> 虚拟路由 <b>{entries.length}</b>
+          {open ? <ChevronUp size={16} /> : <ChevronDown size={16} />}
+        </button>
+        {!open && <span className="truncate">{entries.map(p => p.provider).join('　·　')}</span>}
+        <button type="button" className="vm-route-test" title="测试全部虚拟模型" onClick={() => openVirtualRouteTestDialog(entries)}>
+          <Play size={16} /> 测试全部
+        </button>
+      </div>
+    );
     return (
-      <>
-        <tr className="border-l-4 border-l-purple-500/40 bg-purple-500/[0.04]">
-          <td colSpan={7} className="px-4 py-2">
-            <div className="flex items-center gap-2">
-              <button type="button" onClick={() => setIsVirtualRoutesAccordionOpen(prev => !prev)} aria-expanded={isVirtualRoutesAccordionOpen} className="flex-1 min-w-0 flex items-center gap-2 text-left text-sm font-medium text-purple-700 dark:text-purple-300">
-                <span className="truncate">🔗 虚拟路由 ({filteredVirtualProviderEntries.length})</span>
-              </button>
-              <button type="button" onClick={e => { e.stopPropagation(); openVirtualRouteTestDialog(filteredVirtualProviderEntries); }} className="p-1.5 text-blue-600 dark:text-blue-400 hover:bg-blue-500/10 rounded-md transition-colors flex-shrink-0" title="测试全部虚拟模型"><Play className="w-4 h-4" /></button>
-              <button type="button" onClick={() => setIsVirtualRoutesAccordionOpen(prev => !prev)} className="px-2 py-1 text-xs text-muted-foreground hover:text-foreground hover:bg-muted rounded-md transition-colors flex-shrink-0" title={isVirtualRoutesAccordionOpen ? '收起虚拟路由' : '展开虚拟路由'}>{isVirtualRoutesAccordionOpen ? '▲' : '▼'}</button>
-            </div>
-          </td>
-        </tr>
-        {isVirtualRoutesAccordionOpen && filteredVirtualProviderEntries.map(p => {
-          const isEnabled = p.enabled !== false;
-          const chainSummary = getFullVirtualChainSummary(p);
-          return (
-            <tr key={`virtual-${p.provider}`} className={`transition-colors border-l-4 border-l-purple-500/40 bg-purple-500/[0.03] hover:bg-purple-500/10 ${!isEnabled ? 'opacity-60' : ''}`}>
-              <td className="px-4 py-3 align-top"><div className="font-medium text-purple-700 dark:text-purple-300 break-words">{p.provider}</div></td>
-              <td className="px-4 py-3 align-top"><span className="inline-flex items-center gap-1 w-fit bg-purple-500/10 text-purple-700 dark:text-purple-300 px-1.5 py-0.5 rounded text-xs"><Link2 className="w-3 h-3" /> 虚拟路由</span></td>
-              <td className="px-4 py-3 text-center align-top"><span className="text-xs font-mono text-muted-foreground">{Array.isArray(p.chain) ? p.chain.length : 0} 节点</span></td>
-              <td className="px-4 py-3 align-top"><span className="block text-xs text-foreground font-mono truncate max-w-[280px] cursor-help" title={chainSummary}>{chainSummary}</span></td>
-              <td className="px-4 py-3 text-center align-top"><span className="text-muted-foreground/50">—</span></td>
-              <td className="px-4 py-3 text-center align-top"><span className="font-mono text-sm text-purple-700 dark:text-purple-300">∞</span></td>
-              <td className="px-4 py-3 text-right align-top">
-                <div className="flex items-center justify-end gap-1">
-                  {/* 修改原因：虚拟行没有分析和复制按钮，需要用占位保持与普通渠道操作列大致对齐。 */}
-                  <span className="w-7 flex-shrink-0" aria-hidden="true" />
-                  <button onClick={() => openVirtualRouteTestDialog([p])} className="p-1.5 text-blue-600 dark:text-blue-400 hover:bg-blue-500/10 rounded-md transition-colors" title="测试虚拟模型"><Play className="w-4 h-4" /></button>
-                  <button onClick={() => void handleToggleVirtualModelCard(p.provider, !isEnabled)} className={`p-1.5 rounded-md transition-colors ${isEnabled ? 'text-emerald-600 dark:text-emerald-500 hover:bg-emerald-500/10' : 'text-muted-foreground hover:bg-muted'}`} title={isEnabled ? '禁用虚拟模型' : '启用虚拟模型'}><Power className="w-4 h-4" /></button>
-                  <span className="w-7 flex-shrink-0" aria-hidden="true" />
-                  <button onClick={() => openVirtualModelModal(p.provider)} className="p-1.5 text-muted-foreground hover:text-purple-600 dark:hover:text-purple-300 hover:bg-purple-500/10 rounded-md transition-colors" title="编辑虚拟模型"><Edit className="w-4 h-4" /></button>
-                  <button onClick={() => void handleDeleteVirtualModel(p.provider)} className="p-1.5 text-red-600 dark:text-red-500 hover:bg-red-500/10 rounded-md transition-colors" title="删除虚拟模型"><Trash2 className="w-4 h-4" /></button>
+      <section className="vm-routes" aria-label="虚拟路由">
+        <PlaneUnion className="vm-routes-plane" header={header}>
+          {open && entries.map(p => {
+            const summary = getFullVirtualChainSummary(p);
+            return (
+              <div key={p.provider} className="vm-route" data-enabled={p.enabled}>
+                <button type="button" className="vm-route-name truncate" title={p.provider}
+                  onClick={() => openVirtualModelModal(p.provider)}>{p.provider}</button>
+                <span className="vm-summary truncate" title={`${p.chain.length} 节点 · ${summary}`}>{summary}</span>
+                <Switch.Root className="vm-switch plane-switch" checked={p.enabled} aria-label={`启用虚拟模型 ${p.provider}`}
+                  title={p.enabled ? '禁用虚拟模型' : '启用虚拟模型'}
+                  onCheckedChange={enabled => void handleToggleVirtualModelCard(p.provider, enabled)}>
+                  <Switch.Thumb />
+                </Switch.Root>
+                <div className="vm-actions">
+                  <button type="button" className="vm-icon" title="测试虚拟模型" aria-label={`测试虚拟模型 ${p.provider}`}
+                    onClick={() => openVirtualRouteTestDialog([p])}><Play size={16} /></button>
+                  <button type="button" className="vm-icon" title="编辑虚拟模型" aria-label={`编辑虚拟模型 ${p.provider}`}
+                    onClick={() => openVirtualModelModal(p.provider)}><Edit size={16} /></button>
+                  <button type="button" className="vm-icon vm-delete" title="删除虚拟模型" aria-label={`删除虚拟模型 ${p.provider}`}
+                    onClick={() => void handleDeleteVirtualModel(p.provider)}><Trash2 size={16} /></button>
                 </div>
-              </td>
-            </tr>
-          );
-        })}
-      </>
+              </div>
+            );
+          })}
+        </PlaneUnion>
+      </section>
     );
   };
 
-  const renderMobileVirtualRoutesAccordion = () => {
-    if (filteredVirtualProviderEntries.length === 0) return null;
-    return (
-      <div className="border border-purple-500/40 bg-purple-500/5 rounded-xl overflow-hidden">
-        <div className="flex items-center gap-2 px-4 py-3">
-          <button type="button" onClick={() => setIsVirtualRoutesAccordionOpen(prev => !prev)} aria-expanded={isVirtualRoutesAccordionOpen} className="flex-1 min-w-0 text-left text-sm font-medium text-purple-700 dark:text-purple-300"><span className="truncate block">🔗 虚拟路由 ({filteredVirtualProviderEntries.length})</span></button>
-          <button type="button" onClick={e => { e.stopPropagation(); openVirtualRouteTestDialog(filteredVirtualProviderEntries); }} className="p-1.5 text-blue-600 dark:text-blue-400 hover:bg-blue-500/10 rounded-md transition-colors flex-shrink-0" title="测试全部虚拟模型"><Play className="w-4 h-4" /></button>
-          <button type="button" onClick={() => setIsVirtualRoutesAccordionOpen(prev => !prev)} className="px-2 py-1 text-xs text-muted-foreground hover:text-foreground hover:bg-muted rounded-md transition-colors flex-shrink-0" title={isVirtualRoutesAccordionOpen ? '收起虚拟路由' : '展开虚拟路由'}>{isVirtualRoutesAccordionOpen ? '▲' : '▼'}</button>
-        </div>
-        {isVirtualRoutesAccordionOpen && (
-          <div className="border-t border-purple-500/20 p-2 space-y-2">
-            {filteredVirtualProviderEntries.map(p => {
-              const isEnabled = p.enabled !== false;
-              const chainSummary = getFullVirtualChainSummary(p);
-              return (
-                <div key={`mobile-virtual-${p.provider}`} className={`rounded-lg border border-purple-500/25 bg-background/70 p-3 ${!isEnabled ? 'opacity-60' : ''}`}>
-                  <div className="flex items-start justify-between gap-3">
-                    <div className="min-w-0 flex-1"><div className="font-medium text-sm text-purple-700 dark:text-purple-300 break-words">{p.provider}</div><div className="mt-1 text-xs text-foreground font-mono truncate" title={chainSummary}>{chainSummary}</div></div>
-                    <span className="text-[10px] px-1.5 py-0.5 rounded bg-purple-500/10 text-purple-700 dark:text-purple-300 flex-shrink-0">虚拟路由</span>
-                  </div>
-                  <div className="mt-3 pt-2 border-t border-purple-500/15 flex items-center justify-end gap-0.5">
-                    <button onClick={() => openVirtualRouteTestDialog([p])} className="p-1.5 text-blue-600 dark:text-blue-400 hover:bg-blue-500/10 rounded-md transition-colors" title="测试虚拟模型"><Play className="w-4 h-4" /></button>
-                    <button onClick={() => void handleToggleVirtualModelCard(p.provider, !isEnabled)} className={`p-1.5 rounded-md transition-colors ${isEnabled ? 'text-emerald-600 dark:text-emerald-500 hover:bg-emerald-500/10' : 'text-muted-foreground hover:bg-muted'}`} title={isEnabled ? '禁用虚拟模型' : '启用虚拟模型'}><Power className="w-4 h-4" /></button>
-                    <button onClick={() => openVirtualModelModal(p.provider)} className="p-1.5 text-muted-foreground hover:text-purple-600 dark:hover:text-purple-300 hover:bg-purple-500/10 rounded-md transition-colors" title="编辑虚拟模型"><Edit className="w-4 h-4" /></button>
-                    <button onClick={() => void handleDeleteVirtualModel(p.provider)} className="p-1.5 text-red-600 dark:text-red-500 hover:bg-red-500/10 rounded-md transition-colors" title="删除虚拟模型"><Trash2 className="w-4 h-4" /></button>
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        )}
-      </div>
-    );
+  const renderDesktopVirtualRoutesAccordionRows = () => {
+    const routes = renderVirtualRoutes();
+    return routes && <tr><td colSpan={7} className="vm-route-cell">{routes}</td></tr>;
   };
+  const renderMobileVirtualRoutesAccordion = renderVirtualRoutes;
 
   return {
     virtualModels, setVirtualModels,

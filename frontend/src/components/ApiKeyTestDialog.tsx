@@ -13,13 +13,12 @@ import {
   ChevronDown,
   ChevronUp,
   Settings2,
-  ToggleLeft,
-  ToggleRight,
   Trash2,
 } from 'lucide-react';
 import { apiFetch } from '../lib/api';
 import { formatApiKeyTestError, getInitialApiKeyTestModel, normalizeApiKeyTestModels } from '../lib/apiKeyTestDialog';
 import { toastWarning } from '../components/Toast';
+import { PlaneSelect } from './PlaneSelect';
 import { useAuthStore } from '../store/authStore';
 
 export interface ApiKeyObj {
@@ -436,7 +435,7 @@ export function ApiKeyTestDialog({
           {/* ── Controls ── */}
           <div className="px-5 py-3 border-b border-border flex flex-col gap-2.5 flex-shrink-0">
             {/* 第一行：操作按钮 + 模型选择 */}
-            <div className="flex items-center gap-2.5">
+            <div className="flex flex-wrap items-center gap-2.5">
               {!isRunning ? (
                 <button
                   onClick={startAll}
@@ -455,19 +454,12 @@ export function ApiKeyTestDialog({
               )}
 
               {/* 模型选择 - 占据剩余宽度 */}
-              <div className="flex-1 min-w-0">
+              <div className="order-last w-full min-w-0 sm:order-none sm:flex-1">
                 {modelOptions.length > 0 ? (
-                  <select
-                    value={model}
-                    onChange={e => setModel(e.target.value)}
-                    className="w-full bg-background border border-border rounded-lg px-3 py-1.5 text-sm font-mono text-foreground truncate"
-                  >
-                    {modelOptions.map(m => (
-                      <option key={m} value={m}>{m}</option>
-                    ))}
-                  </select>
+                  <PlaneSelect label="测试模型" searchable className="font-mono" value={model} options={modelOptions} onChange={setModel} />
                 ) : (
                   <input
+                    aria-label="测试模型"
                     value={model}
                     onChange={e => setModel(e.target.value)}
                     placeholder="输入测试模型名，如 gpt-4o-mini"
@@ -643,11 +635,12 @@ export function ApiKeyTestDialog({
                         {/* 在测试按钮旁新增开关和删除按钮，仅在回调存在时渲染（保存后生效）。 */}
                         {onToggleKeyDisabled && (
                           <button
+                            type="button" role="switch" aria-checked={!k.disabled} aria-label={`启用第 ${idx + 1} 项`}
                             onClick={() => onToggleKeyDisabled(idx)}
-                            className={`p-1 flex-shrink-0 transition-colors ${k.disabled ? 'text-muted-foreground hover:text-foreground' : 'text-emerald-500 hover:text-emerald-600'}`}
+                            className="plane-switch plane-switch-small"
                             title={k.disabled ? '启用此 Key' : '禁用此 Key'}
                           >
-                            {k.disabled ? <ToggleLeft className="w-4 h-4" /> : <ToggleRight className="w-4 h-4" />}
+                            <span />
                           </button>
                         )}
                         {onDeleteKey && (

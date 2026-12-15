@@ -9,16 +9,23 @@ const pipelineSource = readFileSync(path.resolve(frontendRoot, 'src/pages/channe
 const editorSource = readFileSync(path.resolve(frontendRoot, 'src/pages/channels/components/ChannelEditor.tsx'), 'utf8');
 const adminSource = readFileSync(path.resolve(frontendRoot, 'src/pages/Admin.tsx'), 'utf8');
 
-// PipelineView 应提供 inline 插件管理：紧凑卡片、移除按钮、参数表单和添加下拉。
-assert.match(pipelineSource, /function PluginCard\(\{ name, opts, hasOpts, description, paramsSchema, paramsHint, onRemove, onOptsChange \}/, 'PipelineView 应保留紧凑插件卡片');
-assert.match(pipelineSource, /<X className="w-3 h-3" \/>/, 'PipelineView 插件卡片应提供 inline 移除按钮');
+// 列表操作按原始索引处理，支持同名插件、多阶段插件和不同的选项格式。
+assert.match(pipelineSource, /<OrderActions[\s\S]*?removeLabel="移除插件"/, '插件行应可排序和移除');
+assert.match(pipelineSource, /onPluginsChange\(enabled\.filter\(\(_, i\) => i !== index\)\)/, '应按原始索引移除单个插件');
+assert.match(pipelineSource, /next\[index\] = buildEnabledPluginValue\(name, value\)/, '参数编辑必须复用插件序列化逻辑');
 assert.match(pipelineSource, /<PluginParamsForm/, 'PipelineView 插件卡片应使用可视化参数表单');
 assert.match(pipelineSource, /params_schema/, 'PipelineView 应读取插件 metadata.params_schema');
-assert.match(pipelineSource, /function PluginAddDropdown\(\{ stage, allPlugins, enabledPluginNames, openMenu, setOpenMenu, onAdd, onOpenPluginSheet \}/, 'PipelineView 应提供按阶段的插件添加下拉');
-assert.match(pipelineSource, /data-plugin-add-menu/, '插件添加菜单应支持点击外部关闭');
+assert.match(pipelineSource, /!enabledPluginNames\.has\(plugin\.plugin_name\)[\s\S]*?plugin\[stageFields\[stage\]\]/, '添加菜单应根据阶段过滤且排除已启用插件');
+assert.match(pipelineSource, /<DropdownMenu\.Content data-plugin-add-menu/, '插件添加菜单应使用支持键盘及外部关闭的下拉组件');
 assert.match(pipelineSource, /完整配置 →/, '插件添加菜单应保留完整配置入口');
 assert.match(pipelineSource, /request: 'request_interceptors'/, 'PipelineView 应保留请求阶段拦截器字段');
 assert.match(pipelineSource, /response: 'response_interceptors'/, 'PipelineView 应保留响应阶段拦截器字段');
+
+// 行内错误和保存入口必须校验同一份受控草稿，避免切换流水线节点后漏掉错误。
+assert.match(editorSource, /hasInvalidKeyRules\(formData\.preferences\.key_rules\)[\s\S]*?go\('routing', false\)[\s\S]*?setRevealRules/, '保存时应立即定位无效冷却规则，避免平滑滚动覆盖焦点位置');
+assert.match(pipelineSource, /getKeyRuleError\(rule\)/, '冷却规则编辑器应使用统一校验');
+assert.match(pipelineSource, /\.cp-rule \[aria-invalid="true"\][\s\S]*?target\?\.focus\(/, '应定位首个无效输入框');
+assert.match(pipelineSource, /const index = fallback < 0 \? rules\.length : fallback/, '新增规则应插在兜底之前');
 
 // ChannelEditor 应把 Pipeline 的插件变更接回 formData.preferences.enabled_plugins。
 assert.match(editorSource, /onPluginsChange=\{\(plugins\) => \{[\s\S]*enabled_plugins: plugins/, '渠道编辑器应接入插件列表变更');

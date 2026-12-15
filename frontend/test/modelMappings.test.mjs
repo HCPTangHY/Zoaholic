@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
+import { Buffer } from 'node:buffer';
 import { readFileSync } from 'node:fs';
+import { URL } from 'node:url';
 import ts from 'typescript';
 
 const source = readFileSync(new URL('../src/pages/channels/lib/modelMappings.ts', import.meta.url), 'utf8');
@@ -9,6 +11,7 @@ const { outputText } = ts.transpileModule(source, {
 const {
   parseProviderModels,
   serializeProviderModels,
+  selectedProviderModels,
   removeProviderModelChip,
   countProviderModels,
   getDisplayModelName,
@@ -73,5 +76,13 @@ assert.deepEqual(serializeProviderModels(afterRemove.models, afterRemove.mapping
 assert.equal(countProviderModels([{ 'gemini-4-hydrogen': 'gemini-4-hydrogen-nothinking' }, { 'gemini-3.8-flash': 'gemini-3.8-flash-nothinking' }]), 2);
 assert.equal(countProviderModels(['gemini-4-hydrogen', { 'gemini-4-hydrogen': 'gemini-4-hydrogen-nothinking' }]), 1);
 
-console.log('modelMappings: all checks passed');
-process.exit(0);
+// 覆盖预览和保存后重开的列表一致，保留选中项的全部别名，旧映射不会复活。
+const redirects = [{ from: 'fast', to: 'a' }, { from: 'alt', to: 'a' }, { from: 'old', to: 'legacy' }];
+const order = ['a', 'b', 'c', 'legacy', 'manual'];
+const replacement = selectedProviderModels(order, redirects, new Set(['c', 'a', 'b']));
+assert.deepEqual(replacement, { models: ['b', 'c', 'a'], mappings: redirects.slice(0, 2) });
+assert.deepEqual(parseProviderModels(serializeProviderModels(replacement.models, replacement.mappings)), replacement);
+assert.deepEqual(selectedProviderModels(order, redirects, new Set(['manual', 'legacy'])), {
+  models: ['manual', 'legacy'], mappings: [redirects[2]],
+});
+assert.deepEqual(selectedProviderModels(order, redirects, new Set()), { models: [], mappings: [] });
