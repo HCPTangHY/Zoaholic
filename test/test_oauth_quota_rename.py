@@ -63,7 +63,7 @@ async def test_codex_fetch_quota_reads_rate_limit_headers(monkeypatch):
 
     provider = codex_module.CodexProvider()
     quota = await provider.fetch_quota(
-        {"access_token": "access-1"},
+        {"access_token": "access-1", "account_id": "quota-account"},
         config={"providers": [{"engine": "codex", "base_url": "https://api-proxy.example/v1"}]},
     )
 
@@ -81,7 +81,10 @@ async def test_codex_fetch_quota_reads_rate_limit_headers(monkeypatch):
                 "Authorization": "Bearer access-1",
                 "Content-Type": "application/json",
                 "Accept": "text/event-stream",
-                "User-Agent": "codex_cli_rs/0.118.0 (Mac OS 26.3.1; arm64) iTerm.app/3.6.9",
+                "User-Agent": codex_module.CODEX_USER_AGENT,
+                "Originator": "codex_cli_rs",
+                "version": codex_module.CODEX_VERSION,
+                "ChatGPT-Account-Id": "quota-account",
             },
             "timeout": 20,
         }

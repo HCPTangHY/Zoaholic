@@ -6,6 +6,7 @@ import json
 import logging
 import os
 import tempfile
+import time
 from datetime import datetime, timezone
 
 from .state import STATE_PATH, load_state, save_state
@@ -290,57 +291,90 @@ class OAuthManager:
 
     async def resolve(self, channel_id: str, key_id: str) -> str | None:
         """把指定渠道中的 key_id 解析成 access_token；不存在时返回 None。"""
-        accounts = self._get_channel_accounts(channel_id)
-        cred = accounts.get(key_id)
-        if not cred:
+        return await self._resolve_token(channel_id, key_id, force=False)
+
+    async def force_refresh(
+        self, channel_id: str, key_id: str, stale_access_token: str | None = None,
+    ) -> str | None:
+        """上游拒绝当前令牌时刷新。锁内优先复用其他请求刚换到的有效令牌。"""
+        return await self._resolve_token(channel_id, key_id, force=True, stale_access_token=stale_access_token)
+
+    async def _resolve_token(
+        self, channel_id: str, key_id: str, *, force: bool, stale_access_token: str | None = None,
+    ) -> str | None:
+        cred = self._get_channel_accounts(channel_id).get(key_id)
+        if not cred or self._is_refresh_circuit_open(cred):
             return None
+        if not force and time.time() <= cred.get("expires_at", 0) - 300:
+            return cred.get("access_token")
 
-        # 修改原因：连续 refresh 失败的账号会在请求路径中反复触发上游错误和本地落盘。
-        # 修改方式：解析前检查 error_count 和最近失败时间，5 分钟熔断窗口内直接返回 None。
-        # 目的：让 handler 可以切换其他 key，同时避免坏 refresh_token 放大失败影响。
-        if self._is_refresh_circuit_open(cred):
-            return None
+        async with self._get_lock(channel_id, key_id):
+            cred = self._get_channel_accounts(channel_id).get(key_id)
+            if not cred or self._is_refresh_circuit_open(cred):
+                return None
+            token = cred.get("access_token")
+            expiry = cred.get("expires_at", 0)
+            if force:
+                if (stale_access_token is not None and token and token != stale_access_token
+                        and isinstance(expiry, (int, float)) and expiry > time.time()):
+                    return token
+            elif expiry >= time.time() + 300:
+                return token
+            try:
+                updated = await self._refresh(channel_id, key_id, cred)
+            except Exception as exc:
+                await self._record_refresh_failure(cred, exc, force=force)
+                return None
+            return updated.get("access_token")
 
-        import time
+    @staticmethod
+    def _refresh_revoked(message: str) -> bool:
+        text = message.lower()
+        return any(marker in text for marker in (
+            "invalid_grant", "refresh_token_reused", "token_revoked", "invalid refresh token",
+            "refresh_token_expired", "refresh_token_invalidated", "invalid_refresh_token",
+        ))
 
-        if time.time() > cred.get("expires_at", 0) - 300:
-            async with self._get_lock(channel_id, key_id):
-                accounts = self._get_channel_accounts(channel_id)
-                cred = accounts.get(key_id)
-                if not cred:
-                    return None
-                if self._is_refresh_circuit_open(cred):
-                    return None
-                if time.time() > cred.get("expires_at", 0) - 300:
-                    try:
-                        cred = await self._refresh(channel_id, key_id, cred)
-                    except Exception as e:
-                        # 修改原因：刷新失败若不写回状态，下一次请求会立刻重复同样的失败刷新。
-                        # 修改方式：在对应渠道下累加 error_count，截断保存 last_error，并尽力持久化错误状态。
-                        # 目的：让账号进入可观测的 error 状态，并让上层 handler 跳过当前 key。
-                        error_count = cred.get("error_count", 0) + 1
-                        cred["error_count"] = error_count
-                        cred["last_error"] = str(e)[:500]
-                        cred["last_error_at"] = datetime.utcnow().isoformat() + "Z"
-                        cred["status"] = "error"
-                        accounts[key_id] = cred
-                        try:
-                            await self._persist()
-                        except Exception:
-                            pass
-                        logger.warning(
-                            f"OAuth refresh failed for {channel_id}:{key_id} (attempt {error_count}): {e}"
-                        )
-                        return None
-        return cred.get("access_token")
+    async def _record_refresh_failure(self, cred: dict, exc: Exception, *, force: bool) -> None:
+        from core.utils import scrub_sensitive_error_text
+        from httpx import TransportError
+
+        message = scrub_sensitive_error_text(str(exc) or type(exc).__name__, [
+            cred.get("access_token"), cred.get("refresh_token"), cred.get("id_token"), cred.get("client_secret"),
+        ])
+        cred["error_count"] = cred.get("error_count", 0) + 1
+        cred["last_error"] = message[:500]
+        cred["last_error_at"] = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+        # Codex 的到期刷新和 401 刷新共用临时故障冷却，其他渠道保留原先的失败处理。
+        status = getattr(getattr(exc, "response", None), "status_code", None)
+        if status is None:
+            # Codex token 端点的 ValueError 以 HTTP 状态码开头。
+            prefix = message.partition(" ")[0]
+            status = int(prefix) if len(prefix) == 3 and prefix.isdecimal() else 0
+        temporary = isinstance(exc, (OSError, TransportError)) or status in (408, 429) or 500 <= status < 600
+        if force:
+            permanent = not temporary and self._refresh_revoked(message)
+        else:
+            permanent = cred.get("type") != "codex" or not temporary
+        if permanent:
+            cred["status"] = "error"
+        try:
+            await self._persist()
+        except Exception:
+            logger.error("Failed to persist OAuth refresh failure")
+        logger.warning("OAuth refresh failed (attempt %s): %s", cred["error_count"], cred["last_error"])
 
     def _is_refresh_circuit_open(self, cred: dict) -> bool:
         """判断账号是否处于 refresh 失败熔断窗口。"""
-        # 修改原因：resolve 进入锁前后都需要同一套熔断判断，复制逻辑容易造成阈值不一致。
-        # 修改方式：把“失败 5 次且最近 5 分钟内失败过”的判断集中到一个小函数。
-        # 目的：保持请求前快速跳过坏账号，并兼顾并发刷新等待后的二次检查。
+        # 在锁内外使用相同的冷却窗口。明确吊销的 Codex 凭据需重新授权。
         error_count = cred.get("error_count", 0)
-        if error_count < 5:
+        cooldown = 300 if error_count >= 5 else 0
+        if cred.get("type") == "codex" and error_count:
+            if cred.get("status") == "error" and self._refresh_revoked(cred.get("last_error") or ""):
+                return True
+            if cred.get("status", "active") == "active":
+                cooldown = cooldown or 60
+        if not cooldown:
             return False
         last_error_at = cred.get("last_error_at", "")
         if not last_error_at:
@@ -349,7 +383,7 @@ class OAuthManager:
             last_err_time = datetime.fromisoformat(last_error_at.replace("Z", "+00:00"))
             if last_err_time.tzinfo is None:
                 last_err_time = last_err_time.replace(tzinfo=timezone.utc)
-            return (datetime.now(timezone.utc) - last_err_time).total_seconds() < 300
+            return (datetime.now(timezone.utc) - last_err_time).total_seconds() < cooldown
         except (ValueError, TypeError):
             return False
 
@@ -510,7 +544,6 @@ class OAuthManager:
         # 修改原因：fetch_quota 不经过 resolve()，直接使用过期 access_token 会导致额度查询失败。
         # 修改方式：额度查询前按 5 分钟提前量检查 access_token，有过期风险时先调用 resolve() 刷新。
         # 目的：让 OAuth 额度查询和正常请求保持同样的 token 有效性保障。
-        import time
         if time.time() > cred.get("expires_at", 0) - 300:
             refreshed_token = await self.resolve(channel_id, key_id)
             if not refreshed_token:
@@ -605,6 +638,9 @@ class OAuthManager:
         # 修改方式：复制传入 token_data，补齐 type、状态和错误计数后保存到 _state[channel_id][key_id]。
         # 目的：避免同邮箱在不同渠道中冲突，也让列表和解析逻辑获得统一字段。
         saved = dict(token_data or {})
+        normalize = getattr(self._providers.get(type_name), "normalize_credential", None)
+        if callable(normalize):
+            saved = normalize(saved)
         saved["type"] = type_name
         saved["status"] = "active"
         saved["error_count"] = 0

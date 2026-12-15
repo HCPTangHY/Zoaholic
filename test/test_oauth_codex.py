@@ -1,8 +1,10 @@
+import asyncio
 import base64
 import json
 import time
 from datetime import datetime, timezone
 from pathlib import Path
+from unittest.mock import AsyncMock, Mock
 import sys
 
 # 修改原因：pytest 直接运行 tests/ 或 core/test 目录时，项目根目录不一定在 sys.path 中。
@@ -217,6 +219,32 @@ async def test_codex_exchange_code_decodes_email_and_account(monkeypatch):
     assert FakeAsyncClient.calls[0]["data"]["code_verifier"] == "verifier-1"
     assert updated["email"] == "dev@example.com"
     assert updated["account_id"] == "acc-456"
+    assert updated["client_id"] == codex_module.CLIENT_ID
+
+
+@pytest.mark.asyncio
+async def test_codex_preserves_client_and_partial_identity_on_import_and_refresh(tmp_path, monkeypatch):
+    from core.channels.codex_channel import CodexProvider
+    from core.oauth.manager import OAuthManager
+
+    id_token = _jwt_with_payload({"https://api.openai.com/auth": {
+        "chatgpt_account_id": "account", "chatgpt_user_id": "user", "chatgpt_plan_type": "plus",
+        "organizations": [{"id": "org", "is_default": True}], "chatgpt_subscription_active_until": "2027-01-01",
+    }})
+    manager = OAuthManager(str(tmp_path / "state.json"))
+    provider = CodexProvider()
+    manager.register_provider("codex", provider)
+    await manager.register("channel", "key", "codex", {
+        "client_id": "custom", "id_token": id_token, "refresh_token": "refresh", "email": "dev@example.com",
+    })
+    partial = _jwt_with_payload({"sub": "user", "https://api.openai.com/auth": {"chatgpt_plan_type": ""}})
+    post = AsyncMock(return_value={"access_token": "new", "id_token": partial, "expires_in": 3600})
+    monkeypatch.setattr(provider, "_post_token", post)
+    assert await manager.force_refresh("channel", "key") == "new"
+    assert post.await_args.args[0]["client_id"] == "custom"
+    metadata = manager.get_credential_metadata("channel", "key")
+    assert {"client_id": "custom", "account_id": "account", "chatgpt_user_id": "user", "plan_type": "plus",
+            "organization_id": "org", "subscription_expires_at": "2027-01-01", "email": "dev@example.com"}.items() <= metadata.items()
 
 
 @pytest.mark.asyncio
@@ -405,6 +433,99 @@ async def test_oauth_manager_resolve_skips_recent_repeated_refresh_failures(tmp_
     assert provider.calls == 0
 
 
+def _refresh_manager(tmp_path, refresh):
+    from core.oauth.manager import OAuthManager
+
+    manager = OAuthManager(str(tmp_path / "state.json"))
+    manager.register_provider("codex", type("Provider", (), {"refresh_token": refresh})())
+    manager._state = {"channel": {"account": {
+        "type": "codex", "status": "active", "access_token": "old-access", "refresh_token": "old-refresh",
+        "expires_at": time.time() + 3600,
+    }}}
+    return manager
+
+
+@pytest.mark.asyncio
+async def test_force_refresh_serializes_rotation_and_reuses_new_token(tmp_path):
+    async def rotate(cred, config=None):
+        await asyncio.sleep(0)
+        return dict(cred, access_token="new-access", refresh_token="new-refresh", expires_at=time.time() + 120)
+
+    refresh = AsyncMock(side_effect=rotate)
+    manager = _refresh_manager(tmp_path, refresh)
+    assert await manager.force_refresh("other", "account") is None
+    assert await manager.resolve("channel", "account") == "old-access"
+    assert await asyncio.gather(*(
+        manager.force_refresh("channel", "account", stale_access_token="old-access") for _ in range(4)
+    )) == ["new-access"] * 4
+    refresh.assert_awaited_once()
+    saved = json.loads((tmp_path / "state.json").read_text())["channel"]["account"]
+    assert saved["refresh_token"] == "new-refresh" and saved["status"] == "active"
+    assert not list((tmp_path / "oauth_recovery").glob("*.json"))
+    manager._state["channel"]["account"]["expires_at"] = 0
+    assert await manager.force_refresh("channel", "account", "old-access") == "new-access"
+    assert refresh.await_count == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reason", ["invalid_grant", "refresh_token_reused", "token_revoked", "401 Invalid refresh token",
+                                    "refresh_token_expired", "refresh_token_invalidated", "invalid_refresh_token"])
+async def test_force_refresh_persists_revocation_and_does_not_retry(tmp_path, reason):
+    refresh = AsyncMock(side_effect=ValueError(f"{reason}: old-refresh"))
+    manager = _refresh_manager(tmp_path, refresh)
+    assert await manager.force_refresh("channel", "account") is None
+    assert await manager.force_refresh("channel", "account") is None
+    refresh.assert_awaited_once()
+    saved = json.loads((tmp_path / "state.json").read_text())["channel"]["account"]
+    assert saved["status"] == "error" and saved["error_count"] == 1
+    assert saved["last_error_at"] and reason in saved["last_error"]
+    assert "old-refresh" not in saved["last_error"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", [TimeoutError(), ConnectionError(), ValueError("503 unavailable")])
+async def test_force_refresh_temporary_failure_cools_down_then_recovers(tmp_path, failure):
+    refresh = AsyncMock(side_effect=[failure, {"access_token": "new", "expires_at": time.time() + 3600}])
+    manager = _refresh_manager(tmp_path, refresh)
+    assert await asyncio.gather(*[manager.force_refresh("channel", "account") for _ in range(2)]) == [None, None]
+    refresh.assert_awaited_once()
+    saved = json.loads((tmp_path / "state.json").read_text())["channel"]["account"]
+    assert saved["status"] == "active" and saved["error_count"] == 1 and saved["last_error_at"]
+    manager._state["channel"]["account"]["last_error_at"] = "2020-01-01T00:00:00Z"
+    assert await manager.force_refresh("channel", "account") == "new"
+    assert manager._state["channel"]["account"]["error_count"] == 0
+
+
+@pytest.mark.asyncio
+async def test_resolve_codex_temporary_failure_does_not_affect_other_channels(tmp_path):
+    refresh = AsyncMock(side_effect=TimeoutError("timeout"))
+    manager = _refresh_manager(tmp_path, refresh)
+    cred = manager._state["channel"]["account"]
+    cred["expires_at"] = 0
+    manager._state["other"] = {"account": dict(cred, type="other")}
+    manager.register_provider("other", manager._providers["codex"])
+    assert await manager.resolve("channel", "account") is None
+    assert cred["status"] == "active"
+    assert await manager.resolve("other", "account") is None
+    assert manager._state["other"]["account"]["status"] == "error"
+
+
+@pytest.mark.asyncio
+async def test_force_refresh_respects_disk_preflight_and_preserves_rotation_on_persist_failure(tmp_path):
+    refresh = AsyncMock(return_value={"access_token": "new", "refresh_token": "rotated", "expires_at": time.time() + 3600})
+    manager = _refresh_manager(tmp_path, refresh)
+    manager._disk_writable_check = Mock(return_value=False)
+    assert await manager.force_refresh("channel", "account") is None
+    refresh.assert_not_awaited()
+    manager._disk_writable_check.return_value = True
+    manager._state["channel"]["account"]["last_error_at"] = "2020-01-01T00:00:00Z"
+    manager._persist = AsyncMock(side_effect=OSError("disk full"))
+    assert await manager.force_refresh("channel", "account") == "new"
+    recovery = next((tmp_path / "oauth_recovery").glob("*.json"))
+    assert json.loads(recovery.read_text())["refresh_token"] == "rotated"
+    assert manager._state["channel"]["account"]["refresh_token"] == "rotated"
+
+
 def test_oauth_load_state_backs_up_corrupt_json(tmp_path: Path):
     from core.oauth.state import load_state
 
@@ -494,6 +615,9 @@ async def test_codex_channel_passthrough_uses_bearer_default_url():
     assert url == "https://chatgpt.com/backend-api/codex/responses"
     assert headers["Authorization"] == "Bearer access-token"
     assert headers["content-type"] == "application/json"
+    assert "ChatGPT-Account-Id" not in headers
+    assert headers["Originator"] == "codex_cli_rs"
+    assert headers["User-Agent"].startswith(f"codex_cli_rs/{headers['version']} ")
     assert payload == {}
 
 

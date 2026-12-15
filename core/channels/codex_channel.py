@@ -3,16 +3,20 @@
 本文件自包含 Codex OAuth provider、渠道注册和响应头额度采集逻辑。
 """
 
+import asyncio
 import base64
 import hashlib
 import json
 import secrets
 import time
+from datetime import datetime
 from typing import Any
 from urllib.parse import urlencode
 
 import httpx
 
+from core.http_headers import apply_custom_headers
+from core.stream_utils import close_async_iterator
 from core.oauth.base import OAuthProvider, resolve_oauth_provider_context
 from core.channels.openai_responses_channel import (
     fetch_responses_stream,
@@ -102,41 +106,27 @@ def _parse_ratelimit_headers(headers) -> dict | None:
     return result if result else None
 
 
+def _request_info() -> dict:
+    from core.middleware import request_info
+
+    info = request_info.get()
+    return info if isinstance(info, dict) else {}
+
+
 def _get_quota_context_from_request() -> tuple[str, str] | None:
     """从当前请求上下文读取 OAuth 渠道名和原始 key_id。"""
-    # 修改原因：oauth_state.json 已按 provider name 分层，quota 回写只知道 key_id 会写错同邮箱的其他渠道。
-    # 修改方式：优先读取 handler 写入的 _oauth_channel_id，再读取 provider_id/provider；key_id 仍兼容 _oauth_key_id 和 _used_api_key。
-    # 目的：不把 access_token 当作账号 key，也不把 quota 写入错误渠道。
-    try:
-        from core.middleware import request_info
-
-        current_info = request_info.get()
-    except Exception:
-        return None
-    if not isinstance(current_info, dict):
-        return None
+    current_info = _request_info()
     channel_id = current_info.get("_oauth_channel_id") or current_info.get("provider_id") or current_info.get("provider")
     key_id = current_info.get("_oauth_key_id") or current_info.get("_used_api_key")
-    if not channel_id or not key_id:
+    if not channel_id or not key_id or key_id == "*" or current_info.get("_is_byok_request"):
         return None
     return str(channel_id), str(key_id)
 
 
-def _get_identity_confuse_auth_id():
-    """从 current_info 获取 OAuth 账号 ID，用作 Codex 身份混淆种子。
-    
-    Codex 只有 OAuth 模式，永久启用混淆。
-    """
-    try:
-        from core.middleware import request_info
-
-        current_info = request_info.get()
-    except Exception:
-        return None
-    if not isinstance(current_info, dict):
-        return None
-
-    return str(current_info.get("_oauth_key_id") or "") or None
+def _oauth_key_id(info: dict) -> str | None:
+    # 普通和透传入口都用 _used_api_key 保存解析前的账号标识。静态密钥不参与刷新。
+    key = info.get("_oauth_key_id") or (info.get("_used_api_key") if info.get("_oauth_resolved") else None)
+    return str(key) if key and key != "*" and not info.get("_is_byok_request") else None
 
 
 def _restore_codex_identity_chunk(chunk, state: dict):
@@ -219,58 +209,155 @@ class _QuotaCapturingClient:
         return _QuotaCapturingStreamContext(self._client.stream(*args, **kwargs))
 
 
-async def fetch_codex_response_stream(client, url, headers, payload, model, timeout, provider=None):
-    """包装 Responses API 流式 adapter，从响应头采集 quota，并按需做身份混淆还原。
+async def _refresh_headers(info, headers, key_id):
+    """只允许当前 OAuth 账号刷新本次被拒绝的 Bearer。"""
+    channel_id = info.get("_oauth_channel_id")
+    refresh = getattr(_oauth_manager, "force_refresh", None)
+    if not channel_id or not key_id or not refresh or info.get("_stream_committed"):
+        return None
+    authorization = next((v for k, v in headers.items() if k.lower() == "authorization"), "")
+    scheme, _, stale = authorization.partition(" ")
+    stale = stale.strip()
+    if scheme.lower() != "bearer" or not stale or stale == key_id:
+        return None
+    token = await refresh(channel_id, key_id, stale_access_token=stale)
+    if not token or token == stale or info.get("_stream_committed"):
+        return None
+    metadata = getattr(_oauth_manager, "get_credential_metadata", None)
+    if metadata:
+        info["_oauth_credential_metadata"] = metadata(channel_id, key_id)
+    updated = dict(headers)
+    _apply_codex_headers(updated, token)
+    return updated
 
-    provider.preferences.websocket 为真时优先走 WebSocket 传输（连接复用，官方 agent 场景延迟更低）；
-    握手失败或内容产出前断开时透明回退 HTTP SSE（chatgpt.com WS 端点存在策略性秒断，见 codex issue #13041）。
-    WS 模式下 quota 从握手响应头和 error 帧内嵌 headers 采集。
-    """
-    # 修改原因：Codex 身份混淆必须在真正发送上游请求前完成，而 quota 捕获仍需要复用原有 client wrapper。
-    # 修改方式：读取当前 OAuth 账号和 provider 开关，先混淆 headers/payload，再把响应 chunk 按 state 还原给客户端。
-    # 目的：让上游看到混淆身份，同时保持客户端对请求和响应中的身份标识无感知。
-    state = None
-    auth_id = _get_identity_confuse_auth_id()
-    if auth_id:
-        headers, payload, state = apply_codex_identity_confuse(headers, payload, auth_id)
 
+def _first_unauthorized(first) -> bool:
+    if isinstance(first, dict):
+        return first.get("status_code") in (401, "401")
+    if not isinstance(first, str):
+        return False
+    from core.stream_errors import MAX_EVENT_BYTES, StreamInspector, extract_stream_error
+
+    # 原生 Responses 可能以 HTTP 200 传输错误。只读第一帧，避免将同一分块内正文后的错误当作首帧。
+    if first.startswith(("event:", "data:")):
+        frame, separator, _ = first[:MAX_EVENT_BYTES].replace("\r\n", "\n").partition("\n\n")
+        if not separator:
+            return False
+        inspector = StreamInspector()
+        inspector.feed(frame + separator)
+        error = inspector.error
+    else:
+        error = extract_stream_error(first)
+    return bool(error and error["status_code"] == 401)
+
+
+async def _fetch_codex(client, url, headers, payload, model, timeout, adapter, provider=None):
+    """仅检查各传输方式的首个结果。先释放旧连接，再刷新并从原请求重建一次。"""
     from core.channels.responses_ws import (
-        WsUnavailable,
-        fetch_responses_ws_stream,
-        resolve_transport_proxy,
-        websocket_enabled,
+        WsUnavailable, error_frame_to_chunk, fetch_responses_ws_stream, resolve_transport_proxy, websocket_enabled,
     )
-    if websocket_enabled(provider):
-        try:
-            async for chunk in fetch_responses_ws_stream(
-                url, headers, payload, model, timeout,
-                proxy=resolve_transport_proxy(provider),
+
+    info = _request_info()
+    key_id = _oauth_key_id(info)
+    client = _QuotaCapturingClient(client)
+    previous = {k: info[k] for k in ("error_message", "status_code", "success") if k in info}
+    use_ws = websocket_enabled(provider)
+    for attempt in range(2):
+        outgoing, body, state = headers, payload, None
+        if key_id:
+            outgoing, body, state = apply_codex_identity_confuse(headers, payload, key_id)
+        if use_ws:
+            chunks = fetch_responses_ws_stream(
+                url, outgoing, body, model, timeout, proxy=resolve_transport_proxy(provider),
                 on_headers=_store_quota_from_headers,
-            ):
-                yield _restore_codex_identity_chunk(chunk, state)
+            )
+            try:
+                first = await anext(chunks, None)
+            except WsUnavailable as exc:
+                # websockets 旧版在异常上保存状态码，新版放在 response 上。
+                cause = exc.__cause__
+                status = getattr(cause, "status_code", None) or getattr(getattr(cause, "response", None), "status_code", None)
+                if status == 401:
+                    first = error_frame_to_chunk("codex_ws", 401, {"message": "WebSocket handshake unauthorized"})
+                elif attempt:
+                    # 刷新后已重放，不能再回退发送第三次。
+                    raise
+                else:
+                    use_ws = False
+        if not use_ws:
+            chunks = adapter(client, url, outgoing, body, model, timeout)
+            first = await anext(chunks, None)
+        if first is None:
             return
-        except WsUnavailable as e:
-            from core.log_config import logger
-            logger.info(f"[codex-ws] WS unavailable ({e}), fallback to HTTP SSE")
+        if attempt == 0 and _first_unauthorized(first):
+            await close_async_iterator(chunks)
+            refreshed = await _refresh_headers(info, headers, key_id)
+            if refreshed:
+                # Responses 在解析 SSE 错误事件时可能已记录本次尚未交给上层的 401。
+                if (info.get("_stream_error") or {}).get("status_code") == 401:
+                    for field in ("_stream_error", "error_message", "status_code", "success"):
+                        info.pop(field, None)
+                    info.update(previous)
+                headers = refreshed
+                continue
+            yield _restore_codex_identity_chunk(first, state)
+            return
+        try:
+            yield _restore_codex_identity_chunk(first, state)
+            async for chunk in chunks:
+                yield _restore_codex_identity_chunk(chunk, state)
+        finally:
+            await close_async_iterator(chunks)
+        return
 
-    capturing_client = _QuotaCapturingClient(client)
-    async for chunk in fetch_responses_stream(capturing_client, url, headers, payload, model, timeout):
-        yield _restore_codex_identity_chunk(chunk, state)
+
+def fetch_codex_response_stream(client, url, headers, payload, model, timeout, provider=None):
+    return _fetch_codex(client, url, headers, payload, model, timeout, fetch_responses_stream, provider)
 
 
-async def fetch_codex_response(client, url, headers, payload, model, timeout):
-    """包装 Responses API 非流式 adapter，从响应头采集 quota，并按需做身份混淆还原。"""
-    # 修改原因：非流式 Codex 响应也可能在内容或错误中回显混淆身份，需要与流式路径保持一致。
-    # 修改方式：请求发送前应用同一套混淆逻辑，adapter 产出的 dict/bytes/str chunk 再统一还原。
-    # 目的：避免同一功能在流式和非流式请求之间出现可见差异。
-    state = None
-    auth_id = _get_identity_confuse_auth_id()
-    if auth_id:
-        headers, payload, state = apply_codex_identity_confuse(headers, payload, auth_id)
+def fetch_codex_response(client, url, headers, payload, model, timeout):
+    return _fetch_codex(client, url, headers, payload, model, timeout, fetch_responses_response)
 
-    capturing_client = _QuotaCapturingClient(client)
-    async for chunk in fetch_responses_response(capturing_client, url, headers, payload, model, timeout):
-        yield _restore_codex_identity_chunk(chunk, state)
+
+async def _native_responses(client, url, headers, payload, model, timeout):
+    """原生透传保留 Responses 格式。外层透传入口负责执行一次响应拦截器。"""
+    from core.json_utils import json_dumps_bytes
+    from core.passthrough import _find_last_sse_event_boundary, _MAX_SSE_EVENT_BUFFER_CHARS
+    from core.response import _log_upstream_request, check_response, release_stream_request_buffer
+
+    _log_upstream_request(url, payload)
+    limits = httpx.Timeout(connect=15.0, read=timeout, write=300.0, pool=10.0)
+    content = await asyncio.to_thread(json_dumps_bytes, payload)
+    async with client.stream("POST", url, headers=headers, content=content, timeout=limits) as response:
+        del content
+        error = await check_response(response, "codex_passthrough")
+        release_stream_request_buffer(response)
+        if error:
+            yield error
+            return
+        if "text/event-stream" not in response.headers.get("content-type", "").lower():
+            if payload.get("stream"):
+                async for text in response.aiter_text():
+                    if text:
+                        yield text
+            else:
+                yield (await response.aread()).decode("utf-8")
+            return
+        pending = ""
+        async for text in response.aiter_text():
+            pending += text
+            cut = _find_last_sse_event_boundary(pending)
+            if not cut and len(pending) > _MAX_SSE_EVENT_BUFFER_CHARS:
+                cut = pending.rfind("\n") + 1 or len(pending)
+            if cut:
+                yield pending[:cut]
+                pending = pending[cut:]
+        if pending:
+            yield pending + ("\n" if pending.endswith("\n") else "\n\n")
+
+
+def _fetch_codex_passthrough(client, url, headers, payload, model, timeout):
+    return _fetch_codex(client, url, headers, payload, model, timeout, _native_responses)
 
 
 AUTH_URL = "https://auth.openai.com/oauth/authorize"
@@ -402,7 +489,7 @@ class CodexProvider(OAuthProvider):
             raise ValueError("refresh_token is required")
 
         data = {
-            "client_id": CLIENT_ID,
+            "client_id": credential.get("client_id") or CLIENT_ID,
             "grant_type": "refresh_token",
             "refresh_token": refresh_token,
             "scope": "openid profile email",
@@ -458,12 +545,8 @@ class CodexProvider(OAuthProvider):
 
         base_url = self._resolve_base_url(config)
         quota_url = resolve_base_url(base_url, "/responses")
-        headers = {
-            "Authorization": f"Bearer {access_token}",
-            "Content-Type": "application/json",
-            "Accept": "text/event-stream",
-            "User-Agent": "codex_cli_rs/0.118.0 (Mac OS 26.3.1; arm64) iTerm.app/3.6.9",
-        }
+        headers = _codex_headers(access_token, credential)
+        headers.update({"Content-Type": "application/json", "Accept": "text/event-stream"})
         payload = {
             "model": "gpt-5.3-codex",
             "stream": True,
@@ -525,12 +608,28 @@ class CodexProvider(OAuthProvider):
         if expires_in > 0:
             updated["expires_at"] = time.time() + expires_in
 
-        identity = _decode_codex_identity(updated.get("id_token"))
-        if identity.get("email"):
-            updated["email"] = identity["email"]
-        if identity.get("account_id"):
-            updated["account_id"] = identity["account_id"]
-        return updated
+        if token_response.get("client_id") and not updated.get("client_id"):
+            updated["client_id"] = token_response["client_id"]
+        return self.normalize_credential(updated)
+
+    @staticmethod
+    def normalize_credential(credential: dict) -> dict:
+        """授权、刷新和直接导入共享元数据处理，缺少的声明不覆盖原值。"""
+        account = credential.get("account_id") or credential.get("chatgpt_account_id")
+        identity = _decode_codex_identity(credential.get("id_token"), account)
+        client_id = identity.pop("client_id", None)
+        credential["client_id"] = credential.get("client_id") or client_id or CLIENT_ID
+        credential.update(identity)
+        expiry = credential.get("expires_at")
+        if isinstance(expiry, str):
+            try:
+                credential["expires_at"] = float(expiry)
+            except ValueError:
+                try:
+                    credential["expires_at"] = datetime.fromisoformat(expiry).timestamp()
+                except ValueError:
+                    credential["expires_at"] = 0
+        return credential
 
 
 def _decode_jwt_payload(token: str | None) -> dict[str, Any]:
@@ -538,7 +637,7 @@ def _decode_jwt_payload(token: str | None) -> dict[str, Any]:
     # 修改原因：OAuth token endpoint 已返回 id_token，当前只需要提取非安全决策用途的邮箱和账号 ID。
     # 修改方式：按 JWT base64url 规则补齐 padding 后解析 payload JSON，不做签名验证。
     # 目的：满足凭据展示和账号标识需求，不把验签复杂度引入 Phase 1 MVP。
-    if not token:
+    if not isinstance(token, str) or not token:
         return {}
     parts = token.split(".")
     if len(parts) < 2:
@@ -553,26 +652,69 @@ def _decode_jwt_payload(token: str | None) -> dict[str, Any]:
         return {}
 
 
-def _decode_codex_identity(id_token: str | None) -> dict[str, str]:
-    """从 Codex id_token 中提取 email 和 ChatGPT account_id。"""
-    # 修改原因：Codex id_token 的账号 ID 在 https://api.openai.com/auth 私有 claim 内。
-    # 修改方式：优先读取 chatgpt_account_id，并兼容扁平 account_id 与 sub 字段。
-    # 目的：手动导入后能够在账户列表中显示稳定账号标识。
+def _decode_codex_identity(id_token: str | None, fallback_account_id: str | None = None) -> dict:
+    """读取 ID token 中的展示信息和账号标识。"""
     payload = _decode_jwt_payload(id_token)
-    auth_info = payload.get("https://api.openai.com/auth") or {}
-    if not isinstance(auth_info, dict):
-        auth_info = {}
-    email = payload.get("email") or ""
-    account_id = (
-        auth_info.get("chatgpt_account_id")
-        or payload.get("account_id")
-        or payload.get("sub")
-        or ""
-    )
-    return {"email": str(email), "account_id": str(account_id)}
+    auth = payload.get("https://api.openai.com/auth")
+    if not isinstance(auth, dict):
+        auth = {}
+    organizations = auth.get("organizations")
+    org_id = None
+    if isinstance(organizations, list):
+        for org in organizations:
+            if isinstance(org, dict) and org.get("id"):
+                org_id = org_id or org["id"]
+                if org.get("is_default"):
+                    org_id = org["id"]
+                    break
+    fields = {
+        "email": payload.get("email"),
+        "client_id": auth.get("client_id"),
+        "account_id": (auth.get("chatgpt_account_id") or auth.get("account_id") or payload.get("account_id")
+                       or fallback_account_id or payload.get("sub")),
+        "chatgpt_user_id": auth.get("chatgpt_user_id") or auth.get("user_id"),
+        "plan_type": auth.get("chatgpt_plan_type") or auth.get("plan_type"),
+        "organization_id": auth.get("organization_id") or org_id or auth.get("poid"),
+        "subscription_expires_at": auth.get("chatgpt_subscription_active_until") or auth.get("subscription_expires_at"),
+    }
+    return {key: value for key, value in fields.items() if isinstance(value, (str, int, float)) and str(value).strip()}
 
 
-CODEX_USER_AGENT = "codex_cli_rs/0.118.0 (Mac OS 26.3.1; arm64) iTerm.app/3.6.9"
+CODEX_VERSION = "0.177.4"
+CODEX_USER_AGENT = f"codex_cli_rs/{CODEX_VERSION} (Mac OS 26.3.1; arm64) iTerm.app/3.6.9"
+
+
+def _codex_headers(access_token: str, metadata: dict | None = None) -> dict:
+    if metadata is None:
+        info = _request_info()
+        metadata = info.get("_oauth_credential_metadata") or {}
+        if info.get("_is_byok_request"):
+            metadata = {}
+        elif access_token and access_token == info.get("_used_api_key"):
+            # 公共解析器在刷新失败时会原样返回 key_id。已登记的账号标识不能用作 Bearer。
+            channel_id = info.get("_oauth_channel_id")
+            lookup = getattr(_oauth_manager, "get_credential_metadata", None)
+            if channel_id and lookup and lookup(channel_id, access_token):
+                from fastapi import HTTPException
+                raise HTTPException(status_code=503, detail="Codex OAuth access token unavailable")
+            # 重试时可能从 OAuth 账号切换到静态密钥，不能沿用上一次的账号头。
+            metadata = {}
+    headers = {
+        "Authorization": f"Bearer {access_token}", "User-Agent": CODEX_USER_AGENT,
+        "Originator": "codex_cli_rs", "version": CODEX_VERSION,
+    }
+    account = metadata.get("account_id") or metadata.get("chatgpt_account_id")
+    if isinstance(account, str) and account.strip():
+        headers["ChatGPT-Account-Id"] = account.strip()
+    return headers
+
+
+def _apply_codex_headers(headers, token):
+    # 合并时移除入站请求可能携带的其他账号 ID。apply_custom_headers 用 null 表示删除。
+    identity = _codex_headers(token)
+    identity.setdefault("ChatGPT-Account-Id", "null")
+    apply_custom_headers(headers, identity)
+
 
 # 修改原因：Codex 的 plan_type 和百分比现在共用 quota_display，前端只保留一个额度挂载点。
 # 修改方式：从 data.raw 读取 plan_type，从 data.quota_inner/data.quota_outer 读取最低百分比，并组合为同一个标签。
@@ -640,6 +782,9 @@ async def _codex_payload_interceptor(request, engine, provider, api_key, url, he
     """Codex 全局拦截器：强制必要参数 + 清理不支持的字段。"""
     if engine != "codex":
         return url, headers, payload
+    # 透传合并入站头后，用选中账号的元数据覆盖客户端携带的账号和版本。
+    if api_key:
+        _apply_codex_headers(headers, api_key)
     if not isinstance(payload, dict):
         return url, headers, payload
     # 强制 store=false（Codex 端点要求）
@@ -668,8 +813,7 @@ except ImportError:
 async def get_codex_payload(request, engine, provider, api_key=None):
     """复用 Responses API adapter 构建 payload，强制 store=false + Bearer + Codex UA。"""
     url, headers, payload = await get_responses_payload(request, "openai-responses", provider, api_key)
-    headers["Authorization"] = f"Bearer {api_key}"
-    headers["User-Agent"] = CODEX_USER_AGENT
+    headers.update(_codex_headers(api_key))
     payload["store"] = False
     return url, headers, payload
 
@@ -680,11 +824,7 @@ async def get_codex_passthrough_meta(request, engine, provider, api_key=None):
 
     base_url = provider.get("base_url") or DEFAULT_BASE_URL
     url = resolve_base_url(base_url, "/responses")
-    headers = {
-        "content-type": "application/json",
-        "Authorization": f"Bearer {api_key}",
-        "User-Agent": CODEX_USER_AGENT,
-    }
+    headers = {"content-type": "application/json", **_codex_headers(api_key)}
     return url, headers, {}
 
 
@@ -702,6 +842,8 @@ def register():
         description="OpenAI Codex (OAuth, Responses API)",
         request_adapter=get_codex_payload,
         passthrough_adapter=get_codex_passthrough_meta,
+        passthrough_stream_adapter=_fetch_codex_passthrough,
+        passthrough_response_adapter=_fetch_codex_passthrough,
         response_adapter=fetch_codex_response,
         stream_adapter=fetch_codex_response_stream,
         is_oauth=True,
