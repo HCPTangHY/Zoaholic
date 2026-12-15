@@ -15,7 +15,7 @@ from typing import Any, Dict, Optional
 
 from core.log_config import logger
 from core.models import Message, RequestModel
-from core.usage import extract_cache_usage
+from core.usage import extract_cache_usage, responses_final_usage
 from core.utils import safe_get
 
 
@@ -349,6 +349,10 @@ def parse_passthrough_usage(data: Any) -> Optional[Dict[str, int]]:
     """
     if not isinstance(data, dict):
         return None
+
+    final_usage = responses_final_usage(data)
+    if final_usage is not None:
+        return final_usage
 
     gemini_usage = data.get("usageMetadata")
     if isinstance(gemini_usage, dict):

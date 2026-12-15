@@ -11,7 +11,7 @@ from typing import Any, Dict, List, Optional, Union, TYPE_CHECKING
 
 from core.json_utils import json_loads, json_dumps_text
 from core.models import RequestModel, Message, ContentItem
-from core.usage import extract_cache_usage
+from core.usage import RESPONSES_TERMINAL_EVENTS, extract_cache_usage, normalize_responses_usage
 
 from .registry import DialectDefinition, EndpointDefinition, register_dialect
 
@@ -606,39 +606,11 @@ def parse_responses_usage(data: Any) -> Optional[Dict[str, int]]:
     if not isinstance(data, dict):
         return None
 
-    # Responses API 流式完成事件
-    if data.get("type") == "response.completed":
-        usage = data.get("response", {}).get("usage", {})
-        if usage:
-            prompt = usage.get("input_tokens", 0)
-            completion = usage.get("output_tokens", 0)
-            total = usage.get("total_tokens", 0) or (prompt + completion)
-            # Responses API 的缓存命中字段位于 input_tokens_details，需要和普通 token 同步回传。
-            cache_usage = extract_cache_usage(usage)
-            return {
-                "prompt_tokens": prompt,
-                "completion_tokens": completion,
-                "total_tokens": total,
-                **cache_usage,
-            }
-
-    # 非流式响应
-    usage = data.get("usage")
-    if usage:
-        prompt = usage.get("input_tokens") or usage.get("prompt_tokens") or 0
-        completion = usage.get("output_tokens") or usage.get("completion_tokens") or 0
-        total = usage.get("total_tokens") or (prompt + completion)
-        # 非流式 Responses API 同样携带 input_tokens_details.cached_tokens，这里避免只解析 token 总数。
-        cache_usage = extract_cache_usage(usage)
-        if prompt or completion or cache_usage["cached_tokens"] or cache_usage["cache_creation_tokens"]:
-            return {
-                "prompt_tokens": prompt,
-                "completion_tokens": completion,
-                "total_tokens": total,
-                **cache_usage,
-            }
-
-    return None
+    response = data.get("response") if data.get("type") in RESPONSES_TERMINAL_EVENTS else data
+    if not isinstance(response, dict) or not response.get("usage"):
+        return None
+    usage = normalize_responses_usage(response["usage"])
+    return usage if any(usage.values()) else None
 
 
 # ============================================================

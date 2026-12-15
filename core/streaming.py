@@ -18,6 +18,7 @@ from core.stream_errors import (
     StreamInspector, UpstreamStreamError, record_stream_failure, stream_error_from_exception,
 )
 from core.stats import enqueue_stats
+from core.usage import responses_final_usage
 from core.utils import scrub_sensitive_error_text, truncate_for_logging
 from utils import safe_get
 
@@ -216,10 +217,16 @@ class LoggingStreamingResponse(Response):
     def _try_extract_usage(self, resp: dict) -> None:
         """从已解析的 JSON 对象中提取 usage 并合并到 current_info。
 
-        合并策略：仅更新非零值，避免后到的事件覆盖先到的非零值。
+        Responses 最终用量为完整快照，其他协议按非零字段合并。
         例如 Claude 流式响应将 input_tokens 和 output_tokens 分散在不同事件中。
         """
         from core.dialects.registry import get_dialect
+
+        # 原生终止帧中的零值也要覆盖中间帧，且 input_tokens 已经包含命中量。
+        final_usage = responses_final_usage(resp)
+        if final_usage is not None:
+            self.current_info.update(final_usage)
+            return
 
         d_id = self.dialect_id or self.current_info.get("dialect_id") or "openai"
         dialect = get_dialect(d_id)

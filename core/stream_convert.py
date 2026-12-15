@@ -12,6 +12,7 @@ import string
 import time
 
 from .log_config import logger
+from .usage import RESPONSES_TERMINAL_EVENTS, build_openai_usage, extract_cache_usage
 from .utils import generate_sse_response, end_of_line
 
 
@@ -36,6 +37,8 @@ async def assemble_stream_to_json(stream_generator):
     prompt_tokens = 0
     completion_tokens = 0
     total_tokens = 0
+    cache_usage = {}
+    native_response = None
 
     try:
         async for chunk in stream_generator:
@@ -66,6 +69,11 @@ async def assemble_stream_to_json(stream_generator):
                 try:
                     data = json.loads(data_str)
                 except json.JSONDecodeError:
+                    continue
+
+                # Responses 透传的终止事件含完整原生响应。读完流，确保上游清理和错误检测照常执行。
+                if data.get("type") in RESPONSES_TERMINAL_EVENTS and isinstance(data.get("response"), dict):
+                    native_response = data["response"]
                     continue
 
                 if data.get("id") and not msg_id:
@@ -124,6 +132,7 @@ async def assemble_stream_to_json(stream_generator):
 
                 usage = data.get("usage")
                 if usage and isinstance(usage, dict):
+                    cache_usage.update({k: v for k, v in extract_cache_usage(usage).items() if v})
                     pt = usage.get("prompt_tokens")
                     ct = usage.get("completion_tokens")
                     tt = usage.get("total_tokens")
@@ -141,6 +150,9 @@ async def assemble_stream_to_json(stream_generator):
             "status_code": 502,
             "details": str(e),
         }
+
+    if native_response is not None:
+        return native_response
 
     # 组装 message
     message = {"role": role, "refusal": refusal if 'refusal' in locals() else None}
@@ -171,11 +183,7 @@ async def assemble_stream_to_json(stream_generator):
                 "finish_reason": finish_reason or "stop",
             }
         ],
-        "usage": {
-            "prompt_tokens": prompt_tokens,
-            "completion_tokens": completion_tokens,
-            "total_tokens": total_tokens,
-        },
+        "usage": build_openai_usage(prompt_tokens, completion_tokens, total_tokens, **cache_usage),
         "system_fingerprint": None,
     }
 

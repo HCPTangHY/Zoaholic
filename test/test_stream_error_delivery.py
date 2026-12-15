@@ -414,7 +414,7 @@ async def test_handler_pre_output_rate_limit_retries_and_only_successful_attempt
                 yield b'event: error\ndata: {"type":"error","error":{"type":"rate_limit_error","code":"rate_limit_exceeded","message":"quota limit"}}\n\n'
             else:
                 yield b'data: {"type":"response.output_text.delta","delta":"success"}\n\n'
-                yield b'data: {"type":"response.completed","response":{"usage":{"input_tokens":1,"output_tokens":2}}}\n\n'
+                yield b'data: {"type":"response.completed","response":{"usage":{"input_tokens":2048,"input_tokens_details":{"cached_tokens":1536},"output_tokens":2}}}\n\n'
         async def aclose(self):
             closed.append(self.fail)
     async def upstream(request):
@@ -436,6 +436,7 @@ async def test_handler_pre_output_rate_limit_retries_and_only_successful_attempt
         assert [(hop["provider_key_index"], hop["status_code"]) for hop in path] == [(0, 429)]
         assert "fake-a" not in record["retry_path"] and "fake-b" not in record["retry_path"]
         assert record["provider_key_index"] == 1
+        assert (record["prompt_tokens"], record["cached_tokens"], record["total_tokens"]) == (2048, 1536, 2050)
         assert sorted(closed) == [False, True]
 
 

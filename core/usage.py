@@ -67,6 +67,46 @@ def extract_cache_usage(usage: Any) -> dict[str, int]:
     }
 
 
+RESPONSES_TERMINAL_EVENTS = ("response.completed", "response.incomplete")
+
+
+def normalize_responses_usage(usage: Any) -> dict[str, int]:
+    """Responses 的 input_tokens 已包含缓存，原生字段明确为 0 时也优先使用。"""
+    if not isinstance(usage, Mapping):
+        usage = {}
+    prompt = to_non_negative_int(usage.get("input_tokens", usage.get("prompt_tokens")))
+    completion = to_non_negative_int(usage.get("output_tokens", usage.get("completion_tokens")))
+    cache = extract_cache_usage(usage)
+    native = _nested(usage, "input_tokens_details", "cached_tokens")
+    if native is not None:
+        cache["cached_tokens"] = to_non_negative_int(native)
+    return {
+        "prompt_tokens": prompt,
+        "completion_tokens": completion,
+        "total_tokens": to_non_negative_int(usage.get("total_tokens")) or prompt + completion,
+        **cache,
+    }
+
+
+def responses_final_usage(data: Any) -> dict[str, int] | None:
+    """识别原生响应或终止帧，避免把包含缓存的输入当成分段增量相加。"""
+    if not isinstance(data, Mapping):
+        return None
+    if data.get("type") in RESPONSES_TERMINAL_EVENTS:
+        usage = _nested(data, "response", "usage")
+    else:
+        usage = data.get("usage")
+        if not isinstance(usage, Mapping):
+            return None
+        # 部分兼容端点省略 object，Chat Completions 保留自己的字段优先级。
+        bare = not data.get("object") and "choices" not in data and "input_tokens_details" in usage
+        if not bare and data.get("object") not in ("response", "response.compaction"):
+            return None
+    if isinstance(usage, Mapping) and ("input_tokens" in usage or "output_tokens" in usage):
+        return normalize_responses_usage(usage)
+    return None
+
+
 def build_openai_usage(
     prompt_tokens: Any,
     completion_tokens: Any,

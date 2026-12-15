@@ -48,6 +48,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from core.log_config import logger
 from core.middleware import request_info
+from core.usage import build_openai_usage, extract_cache_usage
 from core.plugins import (
     register_request_interceptor,
     unregister_request_interceptor,
@@ -112,6 +113,7 @@ async def _assemble_stream_to_response(client, url, headers, payload, engine, mo
     prompt_tokens = 0
     completion_tokens = 0
     total_tokens = 0
+    cache_usage = {}
 
     try:
         async for chunk in fetch_response_stream(
@@ -205,6 +207,7 @@ async def _assemble_stream_to_response(client, url, headers, payload, engine, mo
                 # 解析 usage
                 usage = data.get("usage")
                 if usage and isinstance(usage, dict):
+                    cache_usage.update({k: v for k, v in extract_cache_usage(usage).items() if v})
                     pt = usage.get("prompt_tokens")
                     ct = usage.get("completion_tokens")
                     tt = usage.get("total_tokens")
@@ -261,11 +264,7 @@ async def _assemble_stream_to_response(client, url, headers, payload, engine, mo
                 "finish_reason": finish_reason or "stop",
             }
         ],
-        "usage": {
-            "prompt_tokens": prompt_tokens,
-            "completion_tokens": completion_tokens,
-            "total_tokens": total_tokens,
-        },
+        "usage": build_openai_usage(prompt_tokens, completion_tokens, total_tokens, **cache_usage),
         "system_fingerprint": None,
     }
 

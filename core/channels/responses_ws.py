@@ -30,6 +30,7 @@ from urllib.parse import urlparse
 
 from ..log_config import logger
 from ..json_utils import json_loads, json_dumps_text
+from ..usage import RESPONSES_TERMINAL_EVENTS
 
 MAX_CONN_AGE = 55 * 60           # 服务端限制 60 分钟，提前 5 分钟换
 WS_MAX_SIZE = 64 * 1024 * 1024  # gpt-image base64 单帧可能超过默认 1MB
@@ -355,13 +356,13 @@ async def fetch_responses_ws_stream(url, headers, payload, model, timeout, proxy
             raise WsUnavailable(f"websocket send failed: {e}") from e
 
         sent_any = False
-        # 跟踪 response.completed：服务端正常关闭时 websockets 迭代器静默结束，
+        # 跟踪终止事件，包括达到输出上限的 response.incomplete。
         # 必须靠完成标记区分“正常结束”与“秒断/截断”，否则空流不会触发 HTTP 回退。
         stream_state = {"completed": False, "events": 0}
 
         async def _tracked_events():
             async for event in _ws_event_iter(conn.ws, on_headers):
-                if event.get("type") == "response.completed":
+                if event.get("type") in RESPONSES_TERMINAL_EVENTS:
                     stream_state["completed"] = True
                 stream_state["events"] += 1
                 yield event

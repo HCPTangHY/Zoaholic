@@ -348,8 +348,8 @@ def truncate_for_logging(
         result_lines = []
         
         for line in lines:
-            if line.startswith('data: '):
-                data_str = line[6:]  # 去掉 "data: " 前缀
+            if line.startswith('data:'):
+                data_str = line[5:].lstrip()
                 if data_str == '[DONE]':
                     result_lines.append(line)
                 else:
@@ -371,9 +371,13 @@ def truncate_for_logging(
             data = data.decode("utf-8", errors="replace")
 
         if isinstance(data, str):
-            # 若大体积 JSON 字符串（>256KB，如含 Base64 图片的请求/响应）中夹带超长字面量，
-            # 先用 C 正则原地截断 >4096 字符的巨型字符串字面量，避免全量 json.loads 展开 10MB+ AST 树
-            if len(data) > 256 * 1024 and not data.lstrip().startswith('data: '):
+            # Responses 常以 event: 或心跳开头，按帧截断才能保留末尾的用量。
+            stripped = data.lstrip()
+            is_sse = stripped.startswith('data:') or (
+                stripped.startswith(('event:', ':', 'id:', 'retry:')) and '\ndata:' in stripped
+            )
+            # 大体积非流式 JSON 先截断巨型字符串，避免展开完整的 Base64 数据。
+            if len(data) > 256 * 1024 and not is_sse:
                 import re as _re_trunc
                 _ms = max_str_length
                 data = _re_trunc.sub(
@@ -381,9 +385,7 @@ def truncate_for_logging(
                     lambda m: f'"{m.group(1)[:_ms]}... [截断 {len(m.group(1)) - _ms} 字符]"',
                     data,
                 )
-            # 检测是否是 SSE 格式（以 "data: " 开头）
-            stripped = data.strip()
-            if stripped.startswith('data: '):
+            if is_sse:
                 # SSE 流式响应格式，对每个事件块内部进行截断
                 serialized = _truncate_sse(data)
             else:
