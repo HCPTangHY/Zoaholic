@@ -8,7 +8,10 @@ from collections import deque
 
 from fastapi import HTTPException
 
+from core.json_utils import json_loads
 from core.stream_utils import close_async_iterator
+
+_CRLF_RE = re.compile(br"[\r\n]")
 
 MAX_EVENT_BYTES = 64 * 1024
 BOOTSTRAP_CHUNKS = 32
@@ -49,7 +52,7 @@ def extract_stream_error(data, event_type="", _depth=0):
         if len(data) > MAX_EVENT_BYTES:
             return None
         try:
-            data = json.loads(data)
+            data = json_loads(data)
         except (ValueError, TypeError):
             return None
     if not isinstance(data, dict):
@@ -245,7 +248,7 @@ class StreamInspector:
     def _dispatch(self):
         if self.data and not self.discard_event:
             try:
-                self.inspect(json.loads(self.data))
+                self.inspect(json_loads(self.data))
             except ValueError:
                 self.inspect({"type": self.event, "message": self.data.decode("utf-8", "replace")}) if self.event in {"error", "response.failed"} else self.inspect(None)
         self.data.clear()
@@ -271,7 +274,7 @@ class StreamInspector:
             return
         else:
             try:
-                self.inspect(json.loads(line))
+                self.inspect(json_loads(line))
             except ValueError:
                 self.inspect(None)
 
@@ -286,7 +289,7 @@ class StreamInspector:
             return
         # Work on bounded slices; an image-sized HTTP chunk must not be retained.
         start = 0
-        for match in re.finditer(br"[\r\n]", item):
+        for match in _CRLF_RE.finditer(item):
             end = match.start()
             if not self.discard_line:
                 if len(self.line) + end - start > MAX_EVENT_BYTES:

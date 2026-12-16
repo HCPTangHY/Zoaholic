@@ -66,9 +66,7 @@ def _authenticate(websocket: WebSocket) -> tuple[Optional[int], Optional[str], O
     from core.auth import authenticate_api_key_token
     from core.middleware import get_api_key_from_headers
 
-    headers = [(k.lower().encode("latin-1"), v.encode("latin-1"))
-               for k, v in websocket.headers.items()]
-    token = get_api_key_from_headers(headers)
+    token = get_api_key_from_headers(websocket.scope.get("headers", []))
     client_ip = _get_client_ip(websocket)
 
     try:

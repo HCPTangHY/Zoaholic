@@ -26,7 +26,7 @@ from core.config import file_store as config_file
 from core.env import env_bool
 from core.initialization import get_admin_user, refresh_initialization
 from core.log_config import logger
-from core.security import hash_password, verify_password
+from core.security import MAX_PASSWORD_INPUT_CHARS, hash_password, verify_user_credentials
 from db import DISABLE_DATABASE, async_session_scope
 from routes.auth import (
     _check_login_lockout,
@@ -66,8 +66,8 @@ class SetupStatus(BaseModel):
 
 class SetupInitRequest(BaseModel):
     username: str = Field(..., min_length=1, max_length=64)
-    password: str = Field(..., min_length=6, max_length=256)
-    confirm_password: str = Field(..., min_length=6, max_length=256)
+    password: str = Field(..., min_length=6, max_length=MAX_PASSWORD_INPUT_CHARS, strict=True)
+    confirm_password: str = Field(..., min_length=6, max_length=MAX_PASSWORD_INPUT_CHARS, strict=True)
 
     # 可选：允许用户自己指定管理员 API Key（否则沿用旧配置中的管理员 Key，或自动生成）
     admin_api_key: Optional[str] = Field(default=None)
@@ -94,7 +94,10 @@ async def _create_admin_user(username: str, password: str, jwt_secret: str) -> N
 
     from db import DB_TYPE
 
-    pwd_hash = hash_password(password)
+    try:
+        pwd_hash = hash_password(password)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
     jwt_secret = (jwt_secret or "").strip()
 
     # Keep create-only behavior. The unique id arbitrates concurrent setup
@@ -304,9 +307,8 @@ async def _setup_init(request: Request, payload: SetupInitRequest):
     if admin_user is not None:
         # 场景 C：已有管理员但缺少 api_keys -> 验证原账号密码后重建干净配置（不修改管理员账号密码）。
         _check_login_lockout(client_ip)
-        if (
-            admin_user.username != payload.username.strip()
-            or not verify_password(payload.password, admin_user.password_hash)
+        if not verify_user_credentials(
+            admin_user.username, admin_user.password_hash, payload.username.strip(), payload.password
         ):
             _record_login_failure(client_ip)
             raise HTTPException(status_code=403, detail="Existing administrator credentials are required")

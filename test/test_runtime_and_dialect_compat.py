@@ -37,8 +37,11 @@ def test_extract_client_ip_respects_trusted_proxies(monkeypatch):
     assert extract_client_ip(headers, "8.8.8.8") == "8.8.8.8"
     # Trusted private/loopback proxy uses rightmost X-Forwarded-For hop
     assert extract_client_ip(headers, "172.28.0.1") == "203.0.113.9"
-    # CF-Connecting-IP takes precedence when arriving from trusted proxy
+    # CF-Connecting-IP also requires explicit opt-in.
+    monkeypatch.delenv("TRUST_CF_HEADERS", raising=False)
     cf_headers = {**headers, "cf-connecting-ip": "198.51.100.77"}
+    assert extract_client_ip(cf_headers, "127.0.0.1") == "203.0.113.9"
+    monkeypatch.setenv("TRUST_CF_HEADERS", "true")
     assert extract_client_ip(cf_headers, "127.0.0.1") == "198.51.100.77"
 
 

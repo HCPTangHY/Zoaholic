@@ -5,6 +5,8 @@
 所有路由建议只从此模块导入 verify_api_key / verify_admin_api_key / rate_limit_dependency。
 """
 
+import re
+from collections.abc import Mapping
 from typing import Optional
 
 from fastapi import Depends, HTTPException, Request
@@ -25,28 +27,53 @@ security = HTTPBearer(auto_error=False)  # 设置 auto_error=False 以便我们�
 rate_limiter = InMemoryRateLimiter()
 
 
-async def _extract_token(request: Request, credentials: Optional[HTTPAuthorizationCredentials] = None) -> Optional[str]:
-    """
-    从请求中提取 API token，支持两种方式：
-    1. x-api-key 头部
-    2. Authorization: Bearer <token>
-    """
-    # 优先使用 x-api-key
-    if request.headers.get("x-api-key"):
-        return request.headers.get("x-api-key")
-    
-    # 其次使用 Authorization Bearer
-    if credentials and credentials.credentials:
-        return credentials.credentials
-    
-    # 最后尝试手动解析 Authorization 头
-    auth_header = request.headers.get("Authorization")
-    if auth_header:
-        parts = auth_header.split(" ")
-        if len(parts) > 1:
-            return parts[1]
-    
+MAX_API_TOKEN_LENGTH = 8192
+_INVALID_TOKEN = re.compile(r"[\s,\x00-\x1f\x7f-\x9f]")
+
+
+def normalize_extracted_token(value: Optional[str]) -> Optional[str]:
+    """凭据只能包含单个值，首尾只允许普通空格。"""
+    if not isinstance(value, str):
+        return None
+    token = value.strip(" ")
+    if not token or len(token) > MAX_API_TOKEN_LENGTH or _INVALID_TOKEN.search(token):
+        return None
+    return token
+
+
+def parse_bearer_authorization(value: Optional[str]) -> Optional[str]:
+    if not isinstance(value, str):
+        return None
+    scheme, separator, token = value.lstrip(" ").partition(" ")
+    if not separator or scheme.lower() != "bearer":
+        return None
+    return normalize_extracted_token(token)
+
+
+def extract_header_token(
+    headers: Mapping[str, str], credentials: Optional[HTTPAuthorizationCredentials] = None
+) -> Optional[str]:
+    """HTTP 和 WebSocket 共用。保留重复头信息，避免不同入口分别取首值和末值。"""
+    values = {}
+    for key, value in headers.items():
+        name = key.lower()
+        if name in ("x-api-key", "authorization"):
+            if name in values:
+                return None
+            values[name] = value
+
+    api_key = values.get("x-api-key")
+    if api_key is not None and api_key.strip(" \t"):
+        return normalize_extracted_token(api_key)
+    if "authorization" in values:
+        return parse_bearer_authorization(values["authorization"])
+    if isinstance(credentials, HTTPAuthorizationCredentials) and credentials.scheme.lower() == "bearer":
+        return normalize_extracted_token(credentials.credentials)
     return None
+
+
+async def _extract_token(request: Request, credentials: Optional[HTTPAuthorizationCredentials] = None) -> Optional[str]:
+    return extract_header_token(request.headers, credentials)
 
 
 def list_admin_api_keys(conf_or_keys: object) -> list[str]:
