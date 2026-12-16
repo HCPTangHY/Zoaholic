@@ -16,6 +16,14 @@ import type {
 import { chartTitle, drawMainChart, type RequestMode, type TokenMode } from './dashboard/charts';
 import './Dashboard.css';
 
+type DetailRow = DashboardMetrics & {
+  a: string;
+  b?: string;
+  group?: string | null;
+  last?: string | null;
+  keyHash?: string;
+};
+
 interface FilterState {
   providers: string[];
   models: string[];
@@ -61,6 +69,7 @@ export default function Dashboard() {
   const [tokenMode, setTokenMode] = useState<TokenMode>('stack');
   const [requestMode, setRequestMode] = useState<RequestMode>('total');
   const [detail, setDetail] = useState<DetailKey>('provider_model');
+  const [compactDetail, setCompactDetail] = useState(false);
   const [dist, setDist] = useState<DistKey>('model');
   const [chartWidth, setChartWidth] = useState(720);
   const [chartHeight, setChartHeight] = useState(196);
@@ -123,8 +132,9 @@ export default function Dashboard() {
   const summary = useMemo(() => data?.summary ?? { ...EMPTY_METRICS, p90_ttft: null }, [data]);
   const series = useMemo(() => data?.timeseries ?? [], [data]);
 
-  /** 主图尺寸：宽屏与右栏等高，其余宽度用固定高度 */
+  /** 图表与明细都按看板实际宽度调整，侧栏开合时也会重新测量。 */
   const measure = useCallback(() => {
+    if (rootRef.current) setCompactDetail(rootRef.current.clientWidth < 720);
     const box = chartRef.current;
     if (!box) return;
     const W = Math.max(240, Math.round(box.clientWidth));
@@ -352,21 +362,23 @@ export default function Dashboard() {
     return { total, items: arcs, endpoints, endpointTotal };
   }, [data]);
 
-  const detailRows = useMemo(() => {
-    type Row = DashboardMetrics & { a: string; b?: string; group?: string | null; last?: string | null; keyHash?: string };
-    if (!data) return [] as Row[];
+  const detailRows = useMemo<DetailRow[]>(() => {
+    if (!data) return [];
     const b = data.breakdowns;
-    if (detail === 'provider_model') return b.provider_model.map((r): Row => ({ ...r, a: r.provider, b: r.model }));
-    if (detail === 'model') return b.model.map((r): Row => ({ ...r, a: r.model }));
-    if (detail === 'provider') return b.provider.map((r): Row => ({ ...r, a: r.provider }));
-    if (detail === 'key') return b.key.map((r): Row => ({ ...r, a: r.label, last: r.last_used, keyHash: r.key_hash }));
-    return b.key_model.map((r): Row => ({ ...r, a: r.label, b: r.model, keyHash: r.key_hash }));
+    if (detail === 'provider_model') return b.provider_model.map(r => ({ ...r, a: r.provider, b: r.model }));
+    if (detail === 'model') return b.model.map(r => ({ ...r, a: r.model }));
+    if (detail === 'provider') return b.provider.map(r => ({ ...r, a: r.provider }));
+    if (detail === 'key') return b.key.map(r => ({ ...r, a: r.label, last: r.last_used, keyHash: r.key_hash }));
+    return b.key_model.map(r => ({ ...r, a: r.label, b: r.model, keyHash: r.key_hash }));
   }, [data, detail]);
+  const firstLabel = detail === 'model' ? '模型' : detail === 'provider' || detail === 'provider_model' ? '渠道' : 'Key';
+  const hasModel = detail === 'provider_model' || detail === 'key_model';
+  const compactLabel = hasModel ? `${firstLabel} / 模型` : detail === 'key' ? 'Key / 分组' : firstLabel;
 
   const detailSum = useMemo(() => sumRows(detailRows), [detailRows]);
 
   /** 明细行「筛选」：按当前维度把该行的条件加入全页筛选（已在筛选中则移除） */
-  const pickRow = (row: (typeof detailRows)[number]) => {
+  const pickRow = (row: DetailRow) => {
     const add = (list: string[], v?: string) => (!v ? list : list.includes(v) ? list.filter(x => x !== v) : [...list, v]);
     setFilters(prev => ({
       ...prev,
@@ -377,11 +389,12 @@ export default function Dashboard() {
     }));
   };
   const tokenMax = Math.max(1, ...detailRows.map(r => r.total_tokens));
+  const tokenShare = (value: number) => Math.round(value / tokenMax * 100);
 
   const shareCell = (v: number) => (
     <div className="share">
       <span className="track"><span className="fill" style={{ width: `${(v / tokenMax) * 100}%` }} /></span>
-      <span className="t2 num">{Math.round((v / tokenMax) * 100)}%</span>
+      <span className="t2 num">{tokenShare(v)}%</span>
     </div>
   );
 
@@ -697,7 +710,7 @@ export default function Dashboard() {
         </div>
         <div className="d-body" ref={dBodyRef}>
           <div className="sumstrip">
-            <div><div className="k">行数</div><div className="v num">{detailRows.length}</div></div>
+            {!compactDetail && <div><div className="k">行数</div><div className="v num">{detailRows.length}</div></div>}
             <div><div className="k">总请求</div><div className="v num">{detailSum.requests.toLocaleString()}</div></div>
             <div><div className="k">总 Token</div><div className="v num">{formatTokens(detailSum.tokens)}</div></div>
             <div><div className="k">费用合计</div><div className="v num accent">{formatCost(detailSum.cost)}</div></div>
@@ -705,14 +718,17 @@ export default function Dashboard() {
           </div>
 
           <div
-            className="tbl-wrap"
+            key={detail}
+            className={compactDetail ? 'tbl-wrap d-compact' : 'tbl-wrap'}
             onScroll={e => e.currentTarget.classList.toggle('scrolled', e.currentTarget.scrollLeft > 0)}
           >
-            <table>
+            {compactDetail ? (
+              <CompactDetails rows={detailRows} label={compactLabel} onPick={pickRow} tokenShare={tokenShare} />
+            ) : <table>
               <thead>
                 <tr>
-                  <th>{detail === 'model' ? '模型' : detail === 'provider' || detail === 'provider_model' ? '渠道' : 'Key'}</th>
-                  {detail === 'provider_model' || detail === 'key_model' ? <th>模型</th> : null}
+                  <th>{firstLabel}</th>
+                  {hasModel ? <th>模型</th> : null}
                   {detail === 'key' || detail === 'key_model' ? <th>分组</th> : null}
                   <th className="r">请求</th>
                   <th className="r">成功率</th>
@@ -739,7 +755,7 @@ export default function Dashboard() {
                       <td className={`cell-first${detail === 'model' || detail.includes('key') ? ' mono cell-model' : ''}`} title={row.a}>
                         {row.a}
                       </td>
-                      {detail === 'provider_model' || detail === 'key_model' ? (
+                      {hasModel ? (
                         <td className="mono t2 cell-model" title={row.b}>{row.b}</td>
                       ) : null}
                       {detail === 'key' || detail === 'key_model' ? <td className="t2">{row.group || '—'}</td> : null}
@@ -760,13 +776,60 @@ export default function Dashboard() {
                   );
                 })}
               </tbody>
-            </table>
+            </table>}
           </div>
         </div>
       </section>
 
       <div className="zd-tip" ref={tipRef} style={{ display: 'none' }} />
     </div>
+  );
+}
+
+/** 窄屏按上下两行对齐名称和指标，长名称只在展开时换行。 */
+function CompactDetails({ rows, label, onPick, tokenShare }: {
+  rows: DetailRow[];
+  label: string;
+  onPick: (row: DetailRow) => void;
+  tokenShare: (value: number) => number;
+}) {
+  if (!rows.length) return <div className="td-empty">该时间范围内没有数据</div>;
+  return (
+    <>
+      <div className="d-line d-heading">
+        <span>{label}<span>{rows.length} 行</span></span>
+        <span>请求<span>成功率</span></span>
+        <span>Token<span>费用</span></span>
+      </div>
+      {rows.map(row => (
+        <details key={JSON.stringify([row.keyHash ?? row.a, row.b])}>
+          <summary className="d-line num">
+            <span className="d-name">{row.a || '—'}<span>{row.b ?? row.group}</span></span>
+            <span>
+              <span className="sr-only">请求数 </span>{formatCompact(row.requests)}
+              <span className={statusOf(row.success_rate)[0]}><span className="sr-only">成功率 </span>{formatPct(row.success_rate)}</span>
+            </span>
+            <span>
+              <span className="sr-only">Token </span>{formatTokens(row.total_tokens)}
+              <span className="cost"><span className="sr-only">费用 </span>{formatCost(row.cost)}</span>
+            </span>
+            <ChevronDown className="ico" aria-hidden="true" />
+          </summary>
+          <div className="d-expanded">
+            <dl className="num">
+              <div><dt>请求</dt><dd>{row.requests.toLocaleString()}</dd></div>
+              <div><dt>Token</dt><dd>{row.total_tokens.toLocaleString()}</dd></div>
+              <div><dt>占比</dt><dd>{tokenShare(row.total_tokens)}%</dd></div>
+              <div><dt>缓存命中</dt><dd>{formatPct(row.cache_hit_rate)}</dd></div>
+              <div><dt>速度 (t/s)</dt><dd>{formatSpeed(row.speed)}</dd></div>
+              {row.keyHash && row.b !== undefined && <div><dt>分组</dt><dd>{row.group || '—'}</dd></div>}
+              {row.last !== undefined && <div><dt>最后使用</dt><dd>{fmtLastUsed(row.last)}</dd></div>}
+            </dl>
+            <button type="button" className="row-act" onClick={() => onPick(row)}><Filter className="ico" />筛选</button>
+          </div>
+        </details>
+      ))}
+    </>
   );
 }
 

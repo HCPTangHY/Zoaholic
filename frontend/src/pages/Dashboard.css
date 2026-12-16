@@ -300,6 +300,52 @@
 .zd .share .track { flex: 1; height: 4px; background: var(--d-inset); border-radius: 1px; overflow: hidden; }
 .zd .share .fill { display: block; height: 100%; background: var(--d-accent); border-radius: 1px; }
 
+/* 窄屏明细：标题与每行共用列宽，名称不参与数值列的宽度计算。 */
+.zd .d-line {
+  display: grid; grid-template-columns: minmax(0, 1fr) 4rem 5rem 1rem;
+  align-items: center; gap: 8px; padding: 8px 4px; text-align: right;
+}
+.zd .d-line > span { min-width: 0; overflow-wrap: anywhere; }
+.zd .d-line > span:first-child { text-align: left; }
+.zd .d-line > span > span:not(.sr-only) { display: block; font-size: 12px; font-weight: 500; }
+.zd .d-heading {
+  position: sticky; top: 0; z-index: 1; background: var(--d-surface); color: var(--d-text-2);
+  font-size: 12px; font-weight: 500; border-bottom: 1px solid var(--d-edge-subtle);
+}
+.zd .d-compact details + details { border-top: 1px solid var(--d-edge-subtle); }
+.zd .d-compact summary {
+  cursor: pointer; list-style: none; font-size: 14px; font-weight: 600; border-radius: var(--ctrl-r);
+  transition: background-color 150ms, transform 150ms;
+}
+.zd .d-compact summary::-webkit-details-marker { display: none; }
+.zd .d-compact summary .ico { color: var(--d-text-2); transition: transform 150ms; }
+.zd .d-compact details[open] summary { background: var(--d-inset); }
+@media (hover: hover) {
+  .zd .d-compact summary:hover { background: var(--d-inset); }
+}
+.zd .d-compact details[open] summary .ico { transform: rotate(180deg); color: var(--d-accent); }
+.zd .d-compact details:not([open]) :is(.d-name, .d-name > span) {
+  overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
+}
+.zd .d-name > span { color: var(--d-text-2); }
+.zd .d-expanded {
+  display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px;
+  align-items: center; padding: 12px 4px;
+}
+.zd .d-expanded dl { display: contents; }
+.zd .d-expanded dt { font-size: 12px; color: var(--d-text-2); }
+.zd .d-expanded dd { overflow-wrap: anywhere; }
+.zd .d-expanded .row-act {
+  display: inline-flex; gap: 4px; align-items: center; justify-content: center; padding: 8px 12px;
+  min-height: 44px; color: var(--d-accent); background: var(--d-accent-soft);
+  font-size: 14px; font-weight: 500; border-radius: var(--ctrl-r); transition: all 150ms;
+}
+.zd .d-expanded .row-act:hover { background: color-mix(in srgb, var(--d-accent) 16%, transparent); }
+.zd .d-compact :is(summary, .row-act):focus-visible { outline: 2px solid var(--d-accent); outline-offset: -2px; }
+.zd .d-compact :is(summary, .row-act):active { transform: scale(.98); }
+/* 让绝对定位的读屏标签随明细列表滚动，避免长列表撑高整页。 */
+.zd .d-compact { position: relative; scroll-padding-top: 56px; }
+
 .zd .err-bar {
   display: flex; align-items: center; gap: 8px; padding: 9px 12px; font-size: 13.5px;
   color: var(--d-danger); background: var(--d-surface); border: 1px solid var(--d-edge-subtle); border-radius: var(--box-r);
@@ -332,8 +378,10 @@
   .zd .kpi .k-lbl { font-size: 12px; }
   .zd .kpi .k-lbl .ico, .zd .kpi .k-sub { display: none; }
   .zd .kpi .k-spark, .zd .kpi .k-spark svg { height: 20px; }
+  .zd .d-tab { padding-inline: 8px; }
   .zd .sumstrip { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .zd .sumstrip > div:last-child { grid-column: span 2; }
+  .zd .sumstrip > div { padding: 8px 12px; }
+  .zd .sumstrip .v { margin-top: 0; font-size: 14px; white-space: normal; overflow-wrap: anywhere; }
 }
 @container zd (max-width: 680px) {
   .zd .page-head { flex-direction: column; align-items: stretch; gap: 10px; }
@@ -353,6 +401,9 @@
 /* 四个指标保留同一行；最窄屏幕仍需完整显示“请求与成功率”。 */
 @container zd (max-width: 359px) {
   .zd .kpi { padding-inline: 4px; }
+  .zd .d-tab { padding-inline: 4px; }
+  .zd .d-line { grid-template-columns: minmax(0, 1fr) 3.5rem 4.5rem 1rem; gap: 4px; }
+  .zd .d-expanded .row-act { padding-inline: 4px; }
 }
 @container zd (max-width: 319px) {
   .zd .kpi { padding-inline: 2px; }
