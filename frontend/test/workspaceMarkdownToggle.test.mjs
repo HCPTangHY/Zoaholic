@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 // 目的：防止后续维护把 Markdown 文件重新退回到单一源码查看状态。
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const frontendRoot = path.resolve(__dirname, '..');
-const workspaceSource = readFileSync(path.resolve(frontendRoot, 'src/pages/Workspace.tsx'), 'utf8');
+const workspaceSource = readFileSync(path.resolve(frontendRoot, 'src/pages/Workspace.tsx'), 'utf8').replace(/\r\n/g, '\n');
 
 function sliceBetween(source, startMarker, endMarker, fromIndex = 0) {
   const start = source.indexOf(startMarker, fromIndex);
