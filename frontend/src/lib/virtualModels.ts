@@ -170,8 +170,11 @@ export function buildVirtualRouteTestProvider(virtualEntries: VirtualProviderEnt
 // 修改方式：buildProviderListItems 只排序真实渠道并保留原始 providers 下标；第二个参数仅为兼容旧调用保留。
 // 目的：普通渠道的编辑、删除、调权和不活跃折叠都只作用于真实渠道，虚拟模型由专用渲染函数处理。
 export function buildProviderListItems<TProvider = any>(
+  providers?: TProvider[],
+  virtualModels?: Record<string, VirtualModelConfig>,
+): ProviderListItem<TProvider>[];
+export function buildProviderListItems<TProvider>(
   providers: TProvider[] = [],
-  _virtualModels: Record<string, VirtualModelConfig> = {},
 ): ProviderListItem<TProvider>[] {
   const realItems = providers
     .map((p, idx) => ({ p, idx }))

@@ -80,7 +80,7 @@ export function ChannelTestDialog({ open, onOpenChange, provider }: ChannelTestD
     if (!open && isRunning) {
       stopTest();
     }
-  }, [open]);
+  }, [open, isRunning]);
 
   const getFirstActiveApiKey = () => {
     if (provider.api) {
