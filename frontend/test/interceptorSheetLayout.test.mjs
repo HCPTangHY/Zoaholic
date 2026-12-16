@@ -16,7 +16,7 @@ assert.match(source, /\{ value: 'channel_outbound', label: '渠道出站' \}/, '
 assert.match(source, /\{ value: 'key_outbound', label: 'Key 出站' \}/, '应保留 Key 出站标签');
 
 // 运行组件中的筛选逻辑，覆盖接口返回 null 描述时的搜索崩溃。
-const filterBody = source.match(/const filteredPlugins = useMemo\(\(\) => \{([\s\S]*?)\n  \}, \[activeTab, effectivePlugins, normalizedSearch\]\);/);
+const filterBody = source.match(/const filteredPlugins = useMemo\(\(\) => \{([\s\S]*?)\n {2}\}, \[activeTab, effectivePlugins, normalizedSearch\]\);/);
 assert.ok(filterBody, '应能提取插件筛选逻辑');
 const filterPlugins = new Function('effectivePlugins', 'activeTab', 'normalizedSearch', filterBody[1]);
 const plugins = [

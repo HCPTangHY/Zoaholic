@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
 import {
   X,
@@ -116,14 +116,22 @@ export function ApiKeyTestDialog({
   const modelOptions = useMemo(() => normalizeApiKeyTestModels(availableModels), [availableModels]);
 
   // 弹窗每次打开/关闭都切换生命周期代际，并取消上一代的定时器和请求。
+  const openingRef = useRef({ availableModels, initialKeyIndex, testSingleKey });
+  useLayoutEffect(() => {
+    openingRef.current = { availableModels, initialKeyIndex, testSingleKey };
+  });
+
   useEffect(() => {
+    const requests = activeRequestsRef.current;
+    const { availableModels, initialKeyIndex } = openingRef.current;
+    const apiKeys = apiKeysRef.current;
     lifecycleEpochRef.current += 1;
     activeBatchRunIdRef.current = null;
     setIsRunning(false);
     if (autoTestTimerRef.current) clearTimeout(autoTestTimerRef.current);
     autoTestTimerRef.current = null;
-    activeRequestsRef.current.forEach(({ controller }) => controller.abort());
-    activeRequestsRef.current.clear();
+    requests.forEach(({ controller }) => controller.abort());
+    requests.clear();
     requestVersionsRef.current.clear();
     if (!open) return;
 
@@ -152,6 +160,7 @@ export function ApiKeyTestDialog({
         // 修改原因：这里的 testSingleKey 闭包仍可能读到 setModel 前的旧状态。
         // 修改方式：把当前渠道解析出的 firstModel 作为本次自动测试的显式覆盖值传入。
         // 目的：从 Key 行点击自动测试时，请求始终使用当前渠道模型。
+        const { testSingleKey } = openingRef.current;
         void testSingleKey(initialClientId, firstModel);
       }, 50);
     }
@@ -161,8 +170,8 @@ export function ApiKeyTestDialog({
       autoTestTimerRef.current = null;
       lifecycleEpochRef.current += 1;
       activeBatchRunIdRef.current = null;
-        activeRequestsRef.current.forEach(({ controller }) => controller.abort());
-      activeRequestsRef.current.clear();
+      requests.forEach(({ controller }) => controller.abort());
+      requests.clear();
     };
   }, [open]);
 
@@ -189,7 +198,7 @@ export function ApiKeyTestDialog({
 
   // 单 key 手动/自动测试增加 allowDisabled 参数（默认放行）；只有"测试全部"批量入口才继续遵守 includeDisabled。
   // 目的：解耦"批量测试范围"与"单个 key 手动测试"，方便用户按需验证任意一把 key。
-  const testSingleKey = async (clientId: string, modelOverride?: string, allowDisabled = true, batchRunId: number | null = null) => {
+  async function testSingleKey(clientId: string, modelOverride?: string, allowDisabled = true, batchRunId: number | null = null) {
     const keyObj = apiKeysRef.current.find(item => item._clientId === clientId);
     if (!keyObj) return;
     if (!allowDisabled && !includeDisabled && keyObj.disabled) return;
@@ -297,7 +306,7 @@ export function ApiKeyTestDialog({
     } finally {
       activeRequestsRef.current.delete(requestId);
     }
-  };
+  }
 
   const startAll = async () => {
     if (!canRun()) {

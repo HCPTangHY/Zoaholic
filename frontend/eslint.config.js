@@ -18,6 +18,15 @@ export default [
   // TypeScript
   ...tseslint.configs.recommended,
 
+  {
+    files: ["test/**/*.mjs"],
+    languageOptions: { globals: globals.nodeBuiltin },
+  },
+  {
+    files: ["src/**/*.mjs"],
+    languageOptions: { globals: globals.browser },
+  },
+
   // React (hooks + fast refresh)
   {
     files: ["**/*.{ts,tsx}", "**/*.{js,jsx}"],
