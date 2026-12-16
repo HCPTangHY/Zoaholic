@@ -844,10 +844,19 @@ async def wrapped_passthrough_gemini_response(client, url, headers, payload, mod
     engine = ctx.get("engine") or provider.get("engine") or "gemini"
 
     async def _raw_pt_non_stream(c, u, h, p, m, t):
-        async for item in _fetch_passthrough_response(
-            c, u, h, p, t, engine=engine, model=m, provider=provider
-        ):
-            yield item
+        # 透传快路径按网络分片返回文本。空回检测和出站拦截器都需要完整的非流式 JSON。
+        parts = []
+        source = _fetch_passthrough_response(c, u, h, p, t, engine=engine, model=m, provider=provider)
+        async with aclosing(source):
+            async for item in source:
+                if not isinstance(item, str):
+                    yield item  # 保留上游错误字典的状态码和详情。
+                    return
+                parts.append(item)
+        if parts:
+            body = "".join(parts)
+            parts.clear()
+            yield body
 
     async for chunk in _run_non_stream_with_retry(
         _raw_pt_non_stream, client, url, headers, payload, model, timeout, is_passthrough=True
