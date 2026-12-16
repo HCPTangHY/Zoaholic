@@ -12,6 +12,8 @@ import json
 import asyncio
 from typing import Any, Dict, List, Optional, TYPE_CHECKING
 
+from fastapi import HTTPException
+
 from core.json_utils import json_loads, json_dumps_text
 from core.models import RequestModel, Message, ContentItem, ImageUrl
 from core.usage import extract_cache_usage
@@ -41,11 +43,11 @@ async def extract_gemini_token(request: "Request") -> Optional[str]:
     return None
 
 
-def _parse_gemini_tools(native_body: Dict[str, Any]) -> Optional[List[Dict[str, Any]]]:
-    """提取 Gemini tools.function_declarations 并转换为 OpenAI tools 结构"""
+def _parse_gemini_tools(native_body: Dict[str, Any]) -> tuple[list[dict] | None, str | dict | None]:
+    """将函数声明和调用限制一起转换，避免跨方言转发时扩大可选范围。"""
     native_tools = native_body.get("tools") or []
     if not isinstance(native_tools, list):
-        return None
+        return None, None
 
     tools: List[Dict[str, Any]] = []
     for tool_group in native_tools:
@@ -68,10 +70,38 @@ def _parse_gemini_tools(native_body: Dict[str, Any]) -> Optional[List[Dict[str, 
             }
             if isinstance(decl.get("parameters"), dict):
                 fn["parameters"] = decl.get("parameters")
-            if fn.get("name"):
+            if isinstance(fn["name"], str) and fn["name"]:
                 tools.append({"type": "function", "function": fn})
 
-    return tools or None
+    if not tools:
+        return None, None
+
+    config = native_body.get("toolConfig") or native_body.get("tool_config")
+    if not isinstance(config, dict):
+        return tools, None
+    calling = config.get("functionCallingConfig") or config.get("function_calling_config")
+    if not isinstance(calling, dict):
+        return tools, None
+
+    mode = str(calling.get("mode") or "").upper()
+    if mode in ("AUTO", "NONE"):
+        return tools, mode.lower()
+    if mode != "ANY":
+        return tools, None
+
+    # required 只要求必须调用工具，允许范围由实际转发的函数声明限定。
+    if "allowedFunctionNames" not in calling and "allowed_function_names" not in calling:
+        return tools, "required"
+    names = calling.get("allowedFunctionNames", calling.get("allowed_function_names"))
+    if not isinstance(names, list) or not all(isinstance(name, str) and name.strip() for name in names):
+        raise HTTPException(status_code=400, detail="allowedFunctionNames must be a list of function names")
+    allowed = set(names)
+    tools = [tool for tool in tools if tool["function"]["name"] in allowed]
+    if not tools:
+        raise HTTPException(status_code=400, detail="allowedFunctionNames does not match any declared function")
+    if len(tools) == 1:
+        return tools, {"type": "function", "function": {"name": tools[0]["function"]["name"]}}
+    return tools, "required"
 
 
 async def parse_gemini_request(
@@ -86,7 +116,7 @@ async def parse_gemini_request(
     - contents[].role/parts -> messages
     - systemInstruction -> system message
     - generationConfig -> temperature/max_tokens/top_p/top_k
-    - tools.function_declarations -> tools
+    - tools.function_declarations 和 toolConfig -> tools 和 tool_choice
     """
     messages: List[Message] = []
 
@@ -258,7 +288,7 @@ async def parse_gemini_request(
     if not isinstance(gen_config, dict):
         gen_config = {}
 
-    tools = _parse_gemini_tools(native_body)
+    tools, tool_choice = _parse_gemini_tools(native_body)
 
     if not messages:
         messages = [Message(role="user", content="")]
@@ -267,7 +297,7 @@ async def parse_gemini_request(
     # 这样可以确保像 thinkingConfig 这样的字段能透传到上游
     google_extra = {
         k: v for k, v in native_body.items()
-        if k not in ("contents", "systemInstruction", "generationConfig", "tools", "model", "stream")
+        if k not in ("contents", "systemInstruction", "generationConfig", "tools", "toolConfig", "tool_config", "model", "stream")
     }
     # 合并 generationConfig 中的额外字段
     for k, v in gen_config.items():
@@ -282,6 +312,7 @@ async def parse_gemini_request(
         top_p=gen_config.get("topP"),
         top_k=gen_config.get("topK"),
         tools=tools,
+        tool_choice=tool_choice,
         stream=stream_flag,
         extra_body={"google": google_extra} if google_extra else None,
     )
@@ -637,7 +668,6 @@ async def get_gemini_model_handler(
     Gemini 获取单个模型详情 - GET /v1/models/{model} & /v1beta/models/{model}
     """
     from fastapi.responses import JSONResponse
-    from fastapi import HTTPException
     
     model_id = request.path_params.get("model")
     if not model_id:

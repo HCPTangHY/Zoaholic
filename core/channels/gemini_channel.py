@@ -939,7 +939,7 @@ async def get_gemini_payload(request, engine, provider, api_key=None):
                 "Image",
             ]
 
-    # 处理 OpenAI extra_body.google 配置，转换 snake_case 到 camelCase 后合并到 generationConfig
+    # 先转换 extra_body.google 的字段名，再区分请求顶层配置和生成参数。
     request_data = request.model_dump(exclude_unset=True)
     extra_body = request_data.get('extra_body')
     
@@ -971,7 +971,15 @@ async def get_gemini_payload(request, engine, provider, api_key=None):
                         target[key] = value
             
             converted_config = _convert_keys(google_config)
-            # 合并到 generationConfig 中（extra_body.google.thinking_config -> generationConfig.thinkingConfig）
+            for key in ("safetySettings", "cachedContent"):
+                if key in converted_config:
+                    payload[key] = converted_config.pop(key)
+            if "toolConfig" in converted_config:
+                # 显式调用策略覆盖自动生成的策略，避免同时发送两种拼写及相互冲突的 mode。
+                tool_config = converted_config.pop("toolConfig")
+                if isinstance(tool_config, dict) and "functionCallingConfig" not in tool_config:
+                    tool_config = {**payload.get("tool_config", {}), **tool_config}
+                payload["tool_config"] = tool_config
             _deep_merge(payload["generationConfig"], converted_config)
 
     if "gemini-2.5" in original_model and not _is_image_model(original_model):
