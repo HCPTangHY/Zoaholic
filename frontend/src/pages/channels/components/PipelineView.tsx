@@ -5,6 +5,7 @@ import {
   List, Plus, Puzzle, Server, ShieldCheck, SlidersHorizontal, X,
 } from 'lucide-react';
 import { PlaneSelect } from '../../../components/PlaneSelect';
+import { InlineProviderConfig } from '../../../components/PluginConfigFields';
 import { PluginParamsForm } from '../../../components/PluginParamsForm';
 import { buildEnabledPluginValue, parseEnabledPluginValue, type EnabledPluginValue } from '../../../lib/pluginEntries';
 import {
@@ -25,6 +26,8 @@ interface PipelineViewProps {
   headerEntries: HeaderEntry[];
   setHeaderEntries: (v: HeaderEntry[]) => void;
   onOpenPluginSheet: () => void;
+  onProviderConfigChange: (key: string, value: unknown) => void;
+  onConfigValidityChange: (valid: boolean) => void;
   onPluginsChange: (plugins: EnabledPluginValue[]) => void;
   onSystemPromptChange?: (value: string) => void;
   keyRules?: KeyRuleConfig[];
@@ -298,11 +301,11 @@ interface PluginEntry {
   info?: PluginOption;
 }
 
-function StagePlugins({ stage, entries, enabled, allPlugins, onPluginsChange, onOpenPluginSheet }: {
+function StagePlugins({ formData, onProviderConfigChange, onConfigValidityChange, stage, entries, enabled, allPlugins, onPluginsChange, onOpenPluginSheet }: {
   stage: PluginStage;
   entries: PluginEntry[];
   enabled: EnabledPluginValue[];
-} & Pick<PipelineViewProps, 'allPlugins' | 'onPluginsChange' | 'onOpenPluginSheet'>) {
+} & Pick<PipelineViewProps, 'formData' | 'onProviderConfigChange' | 'onConfigValidityChange' | 'allPlugins' | 'onPluginsChange' | 'onOpenPluginSheet'>) {
   const [expanded, setExpanded] = useState<number | null>(null);
   const names = new Set(enabled.map(value => parseEnabledPluginValue(value).name));
   const move = (from: number, to: number) => {
@@ -342,12 +345,15 @@ function StagePlugins({ stage, entries, enabled, allPlugins, onPluginsChange, on
         );
         return open ? (
           <PlaneUnion className="cp-plugin-open" header={row} key={index}>
-            <PluginParamsForm options={opts || ''} schema={Array.isArray(schema) ? schema : []}
+            {!config?.form && <PluginParamsForm options={opts || ''} schema={Array.isArray(schema) ? schema : []}
               paramsHint={info?.metadata?.params_hint} size="compact" onChange={value => {
                 const next = [...enabled];
                 next[index] = buildEnabledPluginValue(name, value);
                 onPluginsChange(next);
-              }} />
+              }} />}
+            {config?.key && <InlineProviderConfig key={config.key} meta={config} value={formData.preferences[config.key]}
+              options={opts || ''} clearOptions={() => onPluginsChange(enabled.map((item, i) => i === index ? name : item))}
+              onChange={onProviderConfigChange} onValidityChange={onConfigValidityChange} />}
             {config?.key && <button type="button" className="cp-pipe-link" onClick={onOpenPluginSheet}>
               {config.title || '渠道配置（JSON）'} →
             </button>}
@@ -405,7 +411,7 @@ function Overrides({ formData, enabled, overridesJson, setOverridesJson, headerE
 
 export function PipelineView({
   formData, allPlugins, overridesJson, setOverridesJson, headerEntries, setHeaderEntries, onOpenPluginSheet,
-  onPluginsChange, onSystemPromptChange, keyRules, onKeyRulesChange, revealRules = 0, formatJsonOnBlur,
+  onProviderConfigChange, onConfigValidityChange, onPluginsChange, onSystemPromptChange, keyRules, onKeyRulesChange, revealRules = 0, formatJsonOnBlur,
 }: PipelineViewProps) {
   const root = useRef<HTMLElement>(null);
   const [choice, setChoice] = useState<{ stage: Stage; reveal: number }>({ stage: 'request', reveal: 0 });
@@ -511,7 +517,8 @@ export function PipelineView({
               onChange={e => onSystemPromptChange?.(e.target.value)} />
           </>
         ) : (
-          <StagePlugins key={active} stage={active} enabled={enabled} entries={groups[active]} allPlugins={allPlugins}
+          <StagePlugins formData={formData} onProviderConfigChange={onProviderConfigChange} onConfigValidityChange={onConfigValidityChange}
+            key={active} stage={active} enabled={enabled} entries={groups[active]} allPlugins={allPlugins}
             onPluginsChange={onPluginsChange} onOpenPluginSheet={onOpenPluginSheet} />
         )}
       </PlaneUnion>

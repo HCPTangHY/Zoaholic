@@ -61,7 +61,9 @@ function EditorSession({ state }: ChannelEditorProps) {
   const childOriginal = useRef('');
   const [revealRules, setRevealRules] = useState(0);
   const [pluginChild, setPluginChild] = useState<number | null>(null);
-  const [validPlugins, setValidPlugins] = useState(true);
+  const [validShelf, setValidPlugins] = useState(true);
+  const [validInline, setValidInline] = useState(true);
+  const validPlugins = validShelf && validInline;
   const [saving, setSaving] = useState(false);
   const { theme, setTheme } = useThemeStore();
   const dark = theme === 'dark' || (theme === 'system' && matchMedia('(prefers-color-scheme: dark)').matches);
@@ -125,7 +127,7 @@ function EditorSession({ state }: ChannelEditorProps) {
   const inheriting = !!pluginTarget && !prefs.enabled_plugins?.length;
   const plugins = (inheriting ? formData.preferences : prefs).enabled_plugins || [];
   const closeShelf = () => {
-    if (!validPlugins) { toastWarning('请先修正插件配置'); return; }
+    if (!validShelf) { toastWarning('请先修正插件配置'); return; }
     setShowPluginSheet(false);
     setPluginChild(null);
   };
@@ -808,6 +810,14 @@ function EditorSession({ state }: ChannelEditorProps) {
         formData={formData} allPlugins={allPlugins} overridesJson={overridesJson} setOverridesJson={setOverridesJson}
         headerEntries={headerEntries} setHeaderEntries={setHeaderEntries} revealRules={revealRules}
         onOpenPluginSheet={() => setShowPluginSheet(true)}
+        onConfigValidityChange={setValidInline}
+        onProviderConfigChange={(key, value) => setFormData(prev => {
+          if (!prev) return prev;
+          const preferences = { ...prev.preferences };
+          if (value === undefined) delete preferences[key];
+          else preferences[key] = value;
+          return { ...prev, preferences };
+        })}
         onPluginsChange={(plugins) => {
           setFormData(prev => prev && ({ ...prev, preferences: { ...prev.preferences, enabled_plugins: plugins } }));
         }}
