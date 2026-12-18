@@ -14,7 +14,13 @@ export function GroupedPluginForm({form, raw, disabled, options, onChange}: {
     const label = {'aria-label': f.label};
     const selected = Array.isArray(v) ? v as string[] : [];
     return <div key={f.path} className="pg-field" data-kind={f.kind}>
-      <span>{f.label}{get(data, f.path) !== undefined && <small>已覆盖</small>}</span>
+      <span>{f.label}{get(data, f.path) !== undefined && <>
+        <small>已覆盖</small>
+        <button type="button" className="pg-reset" aria-label={`恢复${f.label}默认值`}
+          onClick={() => {
+            if (window.confirm(`清除「${f.label}」的修改，恢复该字段默认值？`)) set(f, get(form.defaults, f.path));
+          }}>恢复默认</button>
+      </>}</span>
       {f.kind === 'switch' ? <button {...label} type="button" className="plane-switch" role="switch" aria-checked={!!v} onClick={() => set(f,!v)}><span /></button>
         : f.kind === 'select' ? <select {...label} value={String(v)} onChange={e => set(f,e.target.value)}>{f.choices?.map(x => <option key={x} value={x}>{f.labels?.[x] ?? x}</option>)}</select>
         : f.kind === 'multi' ? <div>{f.choices?.map(x => {
