@@ -1,9 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { ChevronDown, ChevronRight, ChevronUp, Puzzle, Settings2, X } from 'lucide-react';
 import { apiFetch } from '../lib/api';
-import { buildEnabledPluginValue, parseEnabledPluginValue, type EnabledPluginValue } from '../lib/pluginEntries';
+import { formatConfig, buildEnabledPluginValue, parseEnabledPluginValue, type EnabledPluginValue } from '../lib/pluginEntries';
 import { PlaneUnion } from '../pages/channels/components/PlaneUnion';
-import { PluginParamsForm, type ParamSchema } from './PluginParamsForm';
+import { parseProviderConfig } from '../lib/pluginConfigForm';
+import { PluginParamsForm } from './PluginParamsForm';
+import { PluginProviderConfigFields, type PluginConfigMetadata, type PluginProviderConfigMetadata as ProviderConfig } from './PluginConfigFields';
 import { PlaneSelect } from './PlaneSelect';
 import './InterceptorSheet.css';
 
@@ -19,20 +21,9 @@ interface PluginOption {
   channel_outbound_interceptors?: unknown[];
   key_outbound_interceptors?: unknown[];
   balance_enrichers?: unknown[];
-  metadata?: {
-    params_hint?: string;
-    params_schema?: ParamSchema[];
-    provider_config?: {
-      key: string;
-      type?: 'json' | 'text';
-      title?: string;
-      description?: string;
-      example?: unknown;
-    };
-  };
+  metadata?: PluginConfigMetadata;
 }
 
-type ProviderConfig = NonNullable<NonNullable<PluginOption['metadata']>['provider_config']>;
 type InterceptorTab = 'all' | 'channel_inbound' | 'request' | 'response' | 'channel_outbound' | 'key_outbound';
 
 interface InterceptorSheetProps {
@@ -61,11 +52,6 @@ const INTERCEPTOR_TABS: Array<{ value: InterceptorTab; label: string }> = [
   { value: 'key_outbound', label: 'Key 出站' },
 ];
 
-function formatConfig(meta: ProviderConfig, value: unknown) {
-  if (value == null) return '';
-  return meta.type === 'text' ? String(value) : JSON.stringify(value, null, 2);
-}
-
 // 只提交本次编辑过的字段。未加载的插件、继承值和其他偏好保持原样。
 type ProviderDraft = { meta: ProviderConfig; text: string };
 function configChanges(drafts: Map<string, ProviderDraft>) {
@@ -77,7 +63,7 @@ function configChanges(drafts: Map<string, ProviderDraft>) {
     if (!t) preferences_delete.push(meta.key);
     else if (meta.type === 'text') preferences_patch[meta.key] = text;
     else {
-      try { preferences_patch[meta.key] = JSON.parse(t); }
+      try { preferences_patch[meta.key] = parseProviderConfig(t, meta.form); }
       catch { errors.add(meta.key); }
     }
   }
@@ -198,13 +184,13 @@ function PluginShelf({
     next[index] = buildEnabledPluginValue(name, options);
     updateEntries(next);
   };
-  const updateProviderConfigText = (meta: ProviderConfig, text: string) => {
+  const updateProviderConfigText = (meta: ProviderConfig, text: string, next = entries) => {
     const drafts = new Map(providerConfigText);
     drafts.set(meta.key, { meta, text });
     setProviderConfigText(drafts);
-    if (!live) return;
+    if (!live) { if (next !== entries) setPending(next); return; }
     const update = configChanges(new Map([[meta.key, { meta, text }]]));
-    if (!update.errors.size) submit(entries, update);
+    if (!update.errors.size) submit(next, update);
   };
   const finish = () => {
     if (!valid) {
@@ -261,28 +247,18 @@ function PluginShelf({
           <PlaneUnion className="ips-open" header={line}>
             <div className="ips-info">{name} {plugin.version && `v${plugin.version}`}{stages && ` · ${stages}`}</div>
             {plugin.description && <p className="ips-info">{plugin.description}</p>}
-            <div className="ips-params" role="group" aria-label="插件参数">
+            {!meta?.form && <div className="ips-params" role="group" aria-label="插件参数">
               <PluginParamsForm options={options} schema={schema} size="compact" disabled={!entry}
                 paramsHint={plugin.metadata?.params_hint}
                 onChange={value => { if (entry) updateOptions(name, entry.index, value); }} />
-            </div>
+            </div>}
             {meta?.key && (
-              <details className="ips-config" open={!!raw || providerConfigText.has(meta.key)}>
-                <summary>{meta.title || (meta.type === 'text' ? '渠道配置' : '渠道配置（JSON）')}</summary>
-                {meta.description && <p className="ips-info">{meta.description}</p>}
-                <textarea rows={meta.type === 'text' ? 3 : 5} disabled={!entry && !invalid}
-                  aria-label={meta.title || '渠道配置'} aria-invalid={invalid} spellCheck={false}
-                  value={raw} placeholder={meta.example != null ? formatConfig(meta, meta.example) : ''}
-                  onChange={event => updateProviderConfigText(meta, event.target.value)} />
-                {invalid && <p role="alert">配置不是有效的 JSON</p>}
-                <div className="ips-actions">
-                  {meta.type !== 'text' && <button type="button" disabled={!entry || invalid || !raw.trim()}
-                    onClick={() => updateProviderConfigText(meta, formatConfig(meta, JSON.parse(raw)))}>格式化</button>}
-                  {meta.example != null && <button type="button" disabled={!entry}
-                    onClick={() => updateProviderConfigText(meta, formatConfig(meta, meta.example))}>填入示例</button>}
-                  <button type="button" disabled={!entry && !invalid} onClick={() => updateProviderConfigText(meta, '')}>清空</button>
-                </div>
-              </details>
+              <PluginProviderConfigFields meta={meta} raw={raw} disabled={!entry} invalid={invalid}
+                opened={!!raw || providerConfigText.has(meta.key)} options={invalid ? '' : options}
+                onChange={text => {
+                  const next = meta.form && options && entry ? entries.map((item, i) => i === entry.index ? name : item) : entries;
+                  updateProviderConfigText(meta, text, next);
+                }} />
             )}
           </PlaneUnion>
         )}

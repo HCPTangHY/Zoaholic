@@ -15,6 +15,11 @@ export interface ParsedEnabledPlugin {
   hasOpts: boolean;
 }
 
+export function formatConfig(meta: { type?: 'json' | 'text' }, value: unknown) {
+  if (value == null) return '';
+  return meta.type === 'text' ? String(value) : JSON.stringify(value, null, 2);
+}
+
 function stringifyParamValue(value: unknown): string {
   if (value === undefined || value === null) return '';
   if (typeof value === 'boolean') return value ? 'true' : 'false';

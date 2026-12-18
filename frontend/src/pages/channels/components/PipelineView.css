@@ -283,3 +283,9 @@
   .cp-rule { --grip: 12px; }
   .cp-pipeline .cp-rule-time input { width: 48px; }
 }
+
+.cp-plugin-open .ips-config textarea {
+  width:100%; padding:8px; background:var(--cp-inset); color:var(--cp-fg);
+  font:12px/1.5 var(--cp-mono); resize:vertical;
+}
+.cp-plugin-open .ips-actions button { min-height:28px; color:var(--cp-accent); }
