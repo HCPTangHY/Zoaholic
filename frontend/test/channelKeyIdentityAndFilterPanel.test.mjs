@@ -1,3 +1,6 @@
+import { Buffer } from 'node:buffer';
+import console from 'node:console';
+import process from 'node:process';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
@@ -50,9 +53,14 @@ assert.match(editorSource, /onClick=\{\(\) => setShowPluginSheet\(true\)\}/, '�
 
 // 渠道级插件配置（provider_config）应在 InterceptorSheet 中按 metadata.provider_config 渲染 JSON 编辑区。
 assert.match(interceptorSource, /metadata\?\.provider_config\?\.key/, 'InterceptorSheet 应读取插件 metadata.provider_config');
-assert.match(interceptorSource, /渠道配置（JSON）/, 'InterceptorSheet 应渲染渠道配置 JSON 编辑区');
+const fieldsSource = readFileSync(path.resolve(frontendRoot, 'src/components/PluginConfigFields.tsx'), 'utf8');
+assert.match(interceptorSource, /<PluginProviderConfigFields meta=\{meta\}/);
+assert.match(pipelineSource, /<InlineProviderConfig .*value=\{formData\.preferences\[config\.key\]\}/);
+assert.match(fieldsSource, /<PluginProviderConfigFields meta=\{meta\}/);
+assert.match(editorSource, /if \(value === undefined\) delete preferences\[key\];\s*else preferences\[key\] = value/);
+assert.match(fieldsSource, /渠道配置（JSON）/, 'InterceptorSheet 应渲染渠道配置 JSON 编辑区');
 assert.match(interceptorSource, /providerConfigText/, 'InterceptorSheet 应维护渠道配置文本状态');
-assert.match(interceptorSource, /preferences_patch\[meta\.key\] = JSON\.parse\(t\)/, '渠道配置保存时应解析 JSON 写入 preferences_patch');
+assert.match(interceptorSource, /preferences_patch\[meta\.key\] = parseProviderConfig\(t, meta\.form\)/, '渠道配置保存时应解析 JSON 写入 preferences_patch');
 
 // 未展开的插件只显示一行，选中后与参数编辑区共用轮廓。
 assert.match(pipelineSource, /<PlaneUnion className="cp-plugin-open" header=\{row\}/, '选中的插件应就地展开');
