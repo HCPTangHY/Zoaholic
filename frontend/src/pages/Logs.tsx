@@ -1,4 +1,4 @@
-import { memo, useEffect, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useRef, useState } from 'react';
 import { AlertCircle, ArrowDown, ChevronDown, ChevronRight, Clock, FileText, Flag, Globe, KeyRound, RefreshCw,
   RotateCcw, Search, Server, SlidersHorizontal, X, Zap } from 'lucide-react';
 import { apiFetch } from '../lib/api';
@@ -107,6 +107,7 @@ export default function Logs() {
   const [result, setResult] = useState<Result>();
   const search = useRef<HTMLInputElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
+  const moreButton = useRef<HTMLButtonElement>(null);
   const debounce = useRef<number>();
   const invalid = query.params === null;
   const loading = !invalid && query !== result?.request;
@@ -152,6 +153,21 @@ export default function Logs() {
     return () => controller.abort();
   }, [query]);
 
+  const loadMore = useCallback(() => {
+    // 手动点击和滚动通知可能同时到达，只允许当前页前进一次。
+    setQuery(current => current === query ? { ...current, page: current.page + 1 } : current);
+  }, [query]);
+
+  useEffect(() => {
+    const button = moreButton.current;
+    if (!button || loading || !result?.more || typeof IntersectionObserver === 'undefined') return;
+    const observer = new IntersectionObserver(entries => {
+      if (entries.some(entry => entry.isIntersecting)) loadMore();
+    }, { root: button.closest('main'), rootMargin: '0px 0px 300px 0px' });
+    observer.observe(button);
+    return () => observer.disconnect();
+  }, [loadMore, loading, result?.more]);
+
   function field(name: 'model' | 'provider' | 'api_key', label: string, Icon: typeof Search) {
     return <div className="lg-search"><Icon />
       <input type="search" aria-label={label} placeholder={label} autoComplete="off" ref={name === 'model' ? search : undefined}
@@ -190,7 +206,7 @@ export default function Logs() {
       {showFilters && <div className="lg-filters" id="log-filters" onKeyDown={event => {
         if (event.key === 'Escape') { event.preventDefault(); setShowFilters(false); trigger.current?.focus(); }
       }}>
-        <div className="lg-pair">{field('provider', '渠道名称或 ID', Server)}{field('api_key', '密钥名称或分组', KeyRound)}</div>
+        <div className="lg-pair">{field('provider', '渠道名称或 ID（含重试）', Server)}{field('api_key', '密钥名称或分组', KeyRound)}</div>
         <div className="lg-range" role="group" aria-label="最近时间"><span>最近</span>
           {presets.map(([hours, label]) => <button key={hours} aria-pressed={filters.hours === hours}
             onClick={() => update({ hours: hours === filters.hours ? 0 : hours, start: '', end: '' })}>{label}</button>)}
@@ -214,8 +230,9 @@ export default function Logs() {
           : !items.length ? loading ? <div className="lg-skeleton" aria-hidden="true">{Array.from({ length: 6 }, (_, i) => <div key={i} />)}</div>
             : <div className="lg-empty"><FileText />{active ? '没有符合条件的日志' : '暂无请求日志'}
               {active && <button onClick={() => update(emptyFilters)}>清除条件</button>}</div>
-          : result?.more && <button className="lg-more" disabled={loading} onClick={() => setQuery({ ...query, page: query.page + 1 })}>
-            <ChevronDown />{loading ? '正在加载…' : `加载更多（${items.length} / ${number.format(result.total)}）`}</button>}
+          : result && (loading || result.more) ? <button ref={moreButton} className="lg-more" disabled={loading} onClick={loadMore}>
+            <ChevronDown />{loading ? '正在加载…' : `加载更多（${items.length} / ${number.format(result.total)}）`}</button>
+          : <p className="lg-note text-center" role="status">已加载全部日志</p>}
       </div>
     </PlaneUnion>
   </div>;

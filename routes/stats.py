@@ -3,6 +3,7 @@ Stats 统计和使用量路由
 """
 
 import hashlib
+import json
 from datetime import datetime, timedelta, timezone
 from typing import Optional, List, Dict, Any, Literal, Mapping
 
@@ -10,9 +11,11 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Query, Body
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, field_serializer, Field
 
-from sqlalchemy import select, case, func, desc, update, delete, or_, and_, cast, Integer, BigInteger, literal_column
+from sqlalchemy import select, case, func, desc, update, delete, or_, and_, cast, Integer, BigInteger, literal_column, text
 
 from db import RequestStat, ChannelStat, async_session_scope, DISABLE_DATABASE, DB_TYPE
+from core.byok import is_byok_provider
+from core.key_rules import match_key_rules, resolve_key_rules
 from core.stats import get_usage_data, compute_total_cost_from_db, key_history_filter, key_history_sql
 from utils import safe_get, query_channel_key_stats
 from routes.deps import rate_limit_dependency, verify_api_key, verify_admin_api_key, get_app
@@ -108,6 +111,11 @@ class QuotaResetRequest(BaseModel):
     status_key: str
 
 
+class RetryRuleHint(BaseModel):
+    reason: str
+    duration: int
+
+
 class LogEntry(BaseModel):
     id: int
     timestamp: datetime
@@ -137,6 +145,7 @@ class LogEntry(BaseModel):
     api_key_group: Optional[str] = None
     retry_count: Optional[int] = None
     retry_path: Optional[str] = None  # JSON格式的重试路径
+    retry_rule_hints: Optional[Dict[int, RetryRuleHint]] = None  # 仅详情，按失败尝试的下标对应
     request_headers: Optional[str] = None  # 用户请求头
     request_body: Optional[str] = None  # 用户请求体
     # 修改原因：前端日志详情需要展示上游请求头和上游响应头，响应模型必须显式暴露这些字段。
@@ -2734,6 +2743,38 @@ async def cleanup_logs(
         )
 
 
+# 只匹配数组元素的 provider，错误正文可能提到其他渠道。EXISTS 避免多次重试影响分页。
+_SQLITE_RETRY_PROVIDER = """EXISTS (
+    SELECT 1 FROM json_each(CASE WHEN json_valid(retry_path) THEN retry_path ELSE '[]' END) AS hop
+    WHERE typeof(hop.key) = 'integer' AND CASE WHEN hop.type = 'object'
+        THEN json_extract(hop.value, '$.provider') END LIKE :retry_provider ESCAPE '!'
+)"""
+
+
+def _provider_pattern(value: str) -> str:
+    return '%' + value.replace('!', '!!').replace('%', '!%').replace('_', '!_') + '%'
+
+
+def _retry_provider_filter(provider: str, now: datetime):
+    sql = _SQLITE_RETRY_PROVIDER
+    if DB_TYPE == 'mysql':
+        sql = """JSON_SEARCH(LOWER(CASE WHEN JSON_VALID(retry_path) THEN retry_path ELSE '[]' END),
+                             'one', LOWER(:retry_provider), '!', '$[*].provider') IS NOT NULL"""
+    elif DB_TYPE == 'postgres':
+        # 旧版 PostgreSQL 无 IS JSON，直接转换损坏的历史 TEXT 会使整页查询失败。
+        # 提取 JSON 字符串的转义内容，查询词使用与写入 retry_path 相同的编码。
+        sql = r'''EXISTS (
+            SELECT 1 FROM regexp_matches(retry_path, '[{,]\s*"provider"\s*:\s*"((?:[^"\\]|\\.)*)"', 'g') AS hop(name)
+            WHERE hop.name[1] ILIKE :retry_provider ESCAPE '!'
+        )'''
+        provider = json.dumps(provider, ensure_ascii=False)[1:-1]
+    return and_(
+        RequestStat.retry_path.is_not(None),
+        or_(RequestStat.raw_data_expires_at.is_(None), RequestStat.raw_data_expires_at >= now),
+        text(sql).bindparams(retry_provider=_provider_pattern(provider)),
+    )
+
+
 @router.get("/v1/logs", response_model=LogsPage, dependencies=[Depends(rate_limit_dependency)])
 async def get_logs(
     request: Request,
@@ -2741,7 +2782,7 @@ async def get_logs(
     page_size: int = Query(20, ge=1, le=200, description="Number of items per page"),
     start_time: Optional[str] = Query(None, description="Start time filter (ISO 8601 or Unix timestamp)"),
     end_time: Optional[str] = Query(None, description="End time filter (ISO 8601 or Unix timestamp)"),
-    provider: Optional[str] = Query(None, description="Provider/channel filter (fuzzy match)"),
+    provider: Optional[str] = Query(None, description="Channel name or ID, including retry attempts"),
     api_key: Optional[str] = Query(None, description="API key/token filter (fuzzy match)"),
     model: Optional[str] = Query(None, description="Model name filter (fuzzy match)"),
     success: Optional[bool] = Query(None, description="Filter by success status"),
@@ -2754,6 +2795,7 @@ async def get_logs(
     if DISABLE_DATABASE:
         raise HTTPException(status_code=503, detail="Database is disabled.")
 
+    now = datetime.now(timezone.utc)
     if (DB_TYPE or "sqlite").lower() == "d1":
         from db import d1_client
         if d1_client is None:
@@ -2782,9 +2824,12 @@ async def get_logs(
             params.append(format_d1_datetime(end_dt))
 
         if provider:
-            like_value = f"%{provider}%"
-            sql += " AND (provider_id LIKE ? OR provider LIKE ?)"
-            params.extend([like_value, like_value])
+            pattern = _provider_pattern(provider)
+            retry_sql = _SQLITE_RETRY_PROVIDER.replace(':retry_provider', '?')
+            sql += (" AND (provider_id LIKE ? ESCAPE '!' OR provider LIKE ? ESCAPE '!'"
+                    " OR (retry_path IS NOT NULL AND (raw_data_expires_at IS NULL OR raw_data_expires_at >= ?)"
+                    f" AND {retry_sql}))")
+            params.extend([pattern, pattern, format_d1_datetime(now), pattern])
 
         if api_key:
             like_value = f"%{api_key}%"
@@ -2814,7 +2859,6 @@ async def get_logs(
         if not rows:
             return LogsPage(items=[], total=0, page=page, page_size=page_size, total_pages=0)
         total_pages = (total + page_size - 1) // page_size if total > 0 else 0
-        now = datetime.now(timezone.utc)
         items = [
             _log_entry_from_mapping(row, include_raw_fields=False, now=now)
             for row in rows
@@ -2847,14 +2891,13 @@ async def get_logs(
             except ValueError as e:
                 raise HTTPException(status_code=400, detail=f"Invalid end_time: {e}")
 
-        # 模糊搜索：渠道（兼容 provider_id 与 provider 字段）
         if provider:
-            conditions.append(
-                or_(
-                    RequestStat.provider_id.ilike(f"%{provider}%"),
-                    RequestStat.provider.ilike(f"%{provider}%")
-                )
-            )
+            pattern = _provider_pattern(provider)
+            conditions.append(or_(
+                RequestStat.provider_id.ilike(pattern, escape='!'),
+                RequestStat.provider.ilike(pattern, escape='!'),
+                _retry_provider_filter(provider, now),
+            ))
 
         # 模糊搜索：令牌（API key 名称或分组，及原始 api_key）
         if api_key:
@@ -2876,8 +2919,8 @@ async def get_logs(
 
         offset = (page - 1) * page_size
 
-        # 先查 COUNT（轻量，走索引）
-        count_query = select(func.count()).where(*conditions)
+        # 没有筛选条件时，SQLAlchemy 无法从 WHERE 推断日志表。
+        count_query = select(func.count()).select_from(RequestStat).where(*conditions)
         total = (await session.execute(count_query)).scalar() or 0
         if total == 0:
             return LogsPage(items=[], total=0, page=page, page_size=page_size, total_pages=0)
@@ -2898,7 +2941,6 @@ async def get_logs(
 
     total = total
     total_pages = (total + page_size - 1) // page_size if total > 0 else 0
-    now = datetime.now(timezone.utc)
     items = [
         _log_entry_from_mapping(row, include_raw_fields=False, now=now)
         for row in rows
@@ -2911,6 +2953,47 @@ async def get_logs(
         page_size=page_size,
         total_pages=total_pages,
     )
+
+
+def _retry_rule_hints(retry_path: str, providers: list) -> Dict[int, RetryRuleHint]:
+    """根据当前渠道配置解释历史错误，不改变原始路径或密钥状态。"""
+    try:
+        attempts = json.loads(retry_path)
+    except (ValueError, RecursionError):
+        return {}
+    if not isinstance(attempts, list):
+        return {}
+
+    channels = {p['provider']: p for p in providers if p.get('provider')}
+    hints = {}
+    for index, hop in enumerate(attempts):
+        if not isinstance(hop, dict) or not isinstance(hop.get('provider'), str):
+            continue
+        channel = channels.get(hop['provider'])
+        if not channel or not channel.get('api') or is_byok_provider(channel):
+            continue
+        # 旧日志没有编号字段。新日志显式记录 null 时，本次未选中密钥。
+        if 'provider_key_index' in hop and hop['provider_key_index'] is None:
+            continue
+        code, error = hop.get('status_code'), hop.get('error') or ''
+        if not isinstance(code, int) or not isinstance(error, str):
+            continue
+        try:
+            rules = resolve_key_rules(channel.get('preferences') or {})
+            match = match_key_rules(rules, code, error)
+        except (TypeError, ValueError, AttributeError):
+            # 旧配置格式异常时仍应能查看原始报错。
+            continue
+        if match and (match.get('duration') == -1 or match.get('duration', 0) > 0):
+            hints[index] = RetryRuleHint(reason=match['reason'], duration=match['duration'])
+    return hints
+
+
+def _log_detail_from_mapping(row: Mapping[str, Any], request: Request) -> LogEntry:
+    entry = _log_entry_from_mapping(row, include_raw_fields=True)
+    if entry.retry_path:
+        entry.retry_rule_hints = _retry_rule_hints(entry.retry_path, request.app.state.config.get('providers') or [])
+    return entry
 
 
 @router.get("/v1/logs/{log_id}", response_model=LogEntry, dependencies=[Depends(rate_limit_dependency)])
@@ -2939,7 +3022,7 @@ async def get_log_detail(
         )
         if not rows:
             raise HTTPException(status_code=404, detail="Log not found.")
-        return _log_entry_from_mapping(rows[0], include_raw_fields=True)
+        return _log_detail_from_mapping(rows[0], request)
 
     async with async_session_scope() as session:
         # 修改原因：SQLAlchemy 详情接口需要返回完整字段，但仍限定为单个主键，避免列表查询拉取大字段。
@@ -2955,7 +3038,7 @@ async def get_log_detail(
 
     if row is None:
         raise HTTPException(status_code=404, detail="Log not found.")
-    return _log_entry_from_mapping(row, include_raw_fields=True)
+    return _log_detail_from_mapping(row, request)
 
 
 # ==================== 后台日志 & 出站请求日志 ====================

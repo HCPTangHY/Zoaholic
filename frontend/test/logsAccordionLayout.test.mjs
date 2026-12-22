@@ -46,4 +46,16 @@ assert.match(path, /alpha[\s\S]*旧日志未记录 Key 编号[\s\S]*beta[\s\S]*K
 const numbered = retry({ retry_path: '[{"provider":"alpha","provider_key_index":0,"status_code":429},{"provider":"beta","provider_key_index":null}]',
   success: true, provider: 'gamma', provider_key_index: 1 });
 assert.match(numbered, /alpha[\s\S]*Key #1[\s\S]*beta[\s\S]*无可用 Key 编号[\s\S]*gamma[\s\S]*Key #2/);
-assert.doesNotMatch(numbered, /旧日志/);
+assert.doesNotMatch(numbered, /旧日志|按当前规则推断/);
+const hints = retry({ success: true, provider: 'final', retry_path: JSON.stringify([
+  { provider: 'alpha', status_code: 403, error: 'forbidden' },
+  { provider: 'alpha', status_code: 429, error: 'busy' },
+  { provider: 'beta', status_code: 503 },
+]), retry_rule_hints: {
+  0: { reason: 'status=403', duration: -1 }, 1: { reason: 'keyword=<busy>', duration: 45 },
+  2: { reason: 'default', duration: 60 }, 3: { reason: 'wrong', duration: -1 },
+} });
+assert.match(hints, /forbidden[\s\S]*按当前规则推断[\s\S]*status=403[\s\S]*预计永久禁用/);
+assert.match(hints, /busy[\s\S]*keyword=&lt;busy&gt;[\s\S]*预计冷却 45 秒/);
+assert.match(hints, /默认规则[\s\S]*预计冷却 60 秒[\s\S]*final[\s\S]*请求成功/);
+assert.doesNotMatch(hints, /wrong|<busy>/);

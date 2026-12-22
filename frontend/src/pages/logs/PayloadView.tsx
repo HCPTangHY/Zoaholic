@@ -200,10 +200,19 @@ export function RetryPath({ log }: { log: LogEntry }) {
   if (!path) return <Source text={log.retry_path || ''} />;
   if (!path.length) return null;
   return <section className="lg-retry"><h3><Route />重试路径<small>{path.length} 次尝试 · {path.length - 1} 次重试</small></h3>
-    <ol>{path.map((hop, i) => <li key={i}>
-      <i>{i + 1}</i><div><strong>{hop.provider}</strong><span className="lg-up-key"><KeyRound />{hop.key || (hop.legacy ? '旧日志未记录 Key 编号' : '无可用 Key 编号')}</span></div>
-      <div><code className={statusClass(hop.success, hop.code)}>{hop.code ?? '—'}</code>
-        <span>{hop.success ? '请求成功' : hop.error || '请求失败'}</span></div>
-    </li>)}</ol>
+    <ol>{path.map((hop, i) => {
+      const hint = !hop.success && log.retry_rule_hints?.[i];
+      return <li key={i}>
+        <i>{i + 1}</i><div><strong>{hop.provider}</strong><span className="lg-up-key"><KeyRound />{hop.key || (hop.legacy ? '旧日志未记录 Key 编号' : '无可用 Key 编号')}</span></div>
+        <div><code className={statusClass(hop.success, hop.code)}>{hop.code ?? '—'}</code>
+          <span>{hop.success ? '请求成功' : hop.error || '请求失败'}</span></div>
+        {hint && <small className="lg-rule-hint">
+          按当前规则推断 · {hint.reason === 'default' ? '默认规则' : hint.reason} · {' '}
+          <strong className={hint.duration === -1 ? 'lg-bad' : 'lg-warn'}>
+            {hint.duration === -1 ? '预计永久禁用' : `预计冷却 ${hint.duration} 秒`}
+          </strong>
+        </small>}
+      </li>;
+    })}</ol>
   </section>;
 }

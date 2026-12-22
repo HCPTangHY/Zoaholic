@@ -24,6 +24,7 @@ export interface LogEntry {
   completion_price?: number | null;
   retry_count?: number | null;
   retry_path?: string | null;
+  retry_rule_hints?: Record<number, { reason: string; duration: number }> | null;
   request_headers?: string | null;
   request_body?: string | null;
   upstream_request_headers?: string | null;
