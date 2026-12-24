@@ -1368,11 +1368,11 @@ export default function Admin() {
             <ScrollPages tabs={editorPages} initial={initialPage} label="密钥" blocked={saving || showPluginSheet || isFetchModelsOpen} panels={{
               基础: <div className="ke-section">
                 <h3><Key />基础信息</h3>
-                <label>密钥名称<input type="text" value={formName} onChange={e => setFormName(e.target.value)} placeholder="例如生产环境" /></label>
+                <label>密钥名称<input type="text" name="key-label" autoComplete="off" value={formName} onChange={e => setFormName(e.target.value)} placeholder="例如生产环境" /></label>
                 <div className="ke-field">
                   <label htmlFor="ke-secret">API Key</label>
                   <div className="ke-secret">
-                    <input id="ke-secret" className="ke-mono" type={revealed ? 'text' : 'password'} autoComplete="off" aria-label="API Key"
+                    <input id="ke-secret" name="key-secret" className="ke-mono" type={revealed ? 'text' : 'password'} autoComplete="new-password" aria-label="API Key"
                       value={formApi} onChange={e => setFormApi(e.target.value)} placeholder="zk-…" />
                     <button aria-label={revealed ? '隐藏密钥' : '显示密钥'} onClick={() => setRevealed(!revealed)}>{revealed ? <EyeOff /> : <Eye />}</button>
                     <button className="ke-link" onClick={generateKey}><Wand2 />生成</button>
